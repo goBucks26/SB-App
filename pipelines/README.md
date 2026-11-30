@@ -14,7 +14,7 @@ This directory contains the production pipelines:
 | `catalogger` | Repository dashboard and catalog | `..\run_survey_platform_gui.bat` | `..\docs\REPOSITORY_STRUCTURE.md` |
 | `questionnaire_channel_builder` | Phone/SMS questionnaire drafts | CLI | `README.md` |
 | `survey_writer` | Survey Writer drafting helper | `open_survey_writer_gui.bat` | `README.md` |
-| `weighting` | Sample Weighting (raking or WinCross sample balancing to the yellow targets in a weighting workbook; also in the Survey Launcher) | `open_weighting_gui.bat` | `..\docs\SURVEY_LAUNCHER.md` |
+| `weighting` | Sample Weighting (WinCross sample balancing, additive, to the yellow targets in a weighting workbook; weights written 12 characters wide; also in the Survey Launcher) | `open_weighting_gui.bat` | `..\docs\SURVEY_LAUNCHER.md` |
 
 The former aggregated OE codebook editor remains available through
 `open_end_coder\Launch_OE_Codebook_Legacy_GUI.bat`.

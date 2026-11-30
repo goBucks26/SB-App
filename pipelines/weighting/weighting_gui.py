@@ -12,8 +12,6 @@ from openpyxl import load_workbook
 from recode_script import TIMESERIES, RecodeError, apply_recode_script
 from weighting_core import (
     BLANK_TOKEN,
-    DEFAULT_WEIGHT_DECIMALS,
-    MAX_WEIGHT_DECIMALS,
     METHOD_LABELS,
     REST_TOKEN,
     TOTAL_VARIABLE,
@@ -181,12 +179,9 @@ class WeightingApp:
         self.targets_var = tk.StringVar()
         self.sheet_var = tk.StringVar()
         self.max_row_var = tk.StringVar()
-        self.cap_var = tk.StringVar(value="4")
         self.floor_var = tk.StringVar(value="0.001")
         self.weight_col_var = tk.StringVar(value="weight")
-        self.decimals_var = tk.StringVar(value=str(DEFAULT_WEIGHT_DECIMALS))
         self.target_n_var = tk.StringVar()
-        self.method_var = tk.StringVar(value=METHOD_LABELS["rake"])
         self.rows_var = tk.StringVar()
         self.cols_var = tk.StringVar()
         self.column_var = tk.StringVar()
@@ -313,15 +308,9 @@ class WeightingApp:
 
         actions = ttk.Frame(outer, padding=(0, 8, 0, 6))
         actions.pack(fill=tk.X)
-        ttk.Label(actions, text="Method").pack(side=tk.LEFT)
-        method_combo = ttk.Combobox(
-            actions, textvariable=self.method_var, values=list(METHOD_LABELS.values()), state="readonly", width=34
-        )
-        method_combo.pack(side=tk.LEFT, padx=(4, 10))
-        method_combo.bind("<<ComboboxSelected>>", self._method_changed)
-        ttk.Label(actions, text="Max weight").pack(side=tk.LEFT)
-        self.cap_entry = ttk.Entry(actions, textvariable=self.cap_var, width=6)
-        self.cap_entry.pack(side=tk.LEFT, padx=(4, 10))
+        # Always WinCross sample balancing (additive): weights are not capped, so there
+        # is no max weight; negatives are set to the min weight.
+        ttk.Label(actions, text="Method: " + METHOD_LABELS["wincross"]).pack(side=tk.LEFT, padx=(0, 14))
         ttk.Label(actions, text="Min weight").pack(side=tk.LEFT)
         ttk.Entry(actions, textvariable=self.floor_var, width=6).pack(side=tk.LEFT, padx=(4, 10))
         ttk.Label(actions, text="Weight column").pack(side=tk.LEFT)
@@ -330,10 +319,6 @@ class WeightingApp:
         )
         self.weight_combo.pack(side=tk.LEFT, padx=(4, 10))
         self.weight_combo.bind("<<ComboboxSelected>>", self._weight_column_changed, add="+")
-        ttk.Label(actions, text="Decimals").pack(side=tk.LEFT)
-        ttk.Spinbox(actions, textvariable=self.decimals_var, from_=0, to=MAX_WEIGHT_DECIMALS, width=4).pack(
-            side=tk.LEFT, padx=(4, 10)
-        )
         ttk.Label(actions, text="Target N").pack(side=tk.LEFT)
         target_entry = ttk.Entry(actions, textvariable=self.target_n_var, width=8)
         target_entry.pack(side=tk.LEFT, padx=(4, 14))
@@ -582,17 +567,6 @@ class WeightingApp:
         else:
             self.summary_var.set(f"Weights will go in a new column, {name}, at the end of the data.")
 
-    def _selected_method(self) -> str:
-        label = self.method_var.get()
-        return next((key for key, text in METHOD_LABELS.items() if text == label), "rake")
-
-    def _method_changed(self, _event=None) -> None:
-        self.config.method = self._selected_method()
-        # WinCross sample balancing does not cap weights, so the max weight box does not apply.
-        self.cap_entry.configure(state="disabled" if self.config.method == "wincross" else "normal")
-        if self.config.method == "wincross":
-            self.summary_var.set("WinCross sample balancing: weights are not capped; negatives are set to the min weight.")
-
     def _show_target_n(self) -> None:
         """Show the saved target N, or the filtered respondent count when none is set."""
         if self.config.target_n is not None:
@@ -666,7 +640,6 @@ class WeightingApp:
                 for name, var in drafted.variables.items():
                     config.variables.setdefault(name, var)
         self.config = config
-        self.cap_var.set(f"{config.cap:g}")
         self.floor_var.set(f"{config.floor:g}")
         if self.raw_df is not None:
             # Show an existing column under its own spelling (e.g. WEIGHT for "weight").
@@ -677,10 +650,8 @@ class WeightingApp:
                 if var.column:
                     var.column = existing_column(self.full_df.columns, var.column) or var.column
         self.weight_col_var.set(config.weight_column)
-        self.decimals_var.set(str(config.weight_decimals))
         self._show_target_n()
-        self.method_var.set(METHOD_LABELS.get(config.method, METHOD_LABELS["rake"]))
-        self.cap_entry.configure(state="disabled" if config.method == "wincross" else "normal")
+        config.method = "wincross"  # the app always balances the WinCross way
         self.current_variable = ""
         names = list(config.variables)
         self.rows_combo["values"] = names
@@ -944,15 +915,10 @@ class WeightingApp:
         self.config.targets_max_row = int(row_text) if row_text.isdigit() and int(row_text) > 0 else None
         if self.filter_var.get().strip() != self.config.sample_filter:
             self._filter_changed()  # typed but not yet applied (e.g. Run clicked straight away)
-        self.config.cap = float(self.cap_var.get())
         self.config.floor = float(self.floor_var.get() or 0.001)
         self.config.weight_column = self.weight_col_var.get().strip() or "weight"
-        decimals = int(self.decimals_var.get().strip() or DEFAULT_WEIGHT_DECIMALS)
-        if not 0 <= decimals <= MAX_WEIGHT_DECIMALS:
-            raise ValueError(f"Decimals must be a whole number from 0 to {MAX_WEIGHT_DECIMALS}.")
-        self.config.weight_decimals = decimals
         self.config.target_n = self._parse_target_n()
-        self.config.method = self._selected_method()
+        self.config.method = "wincross"  # the only method the app uses
 
     # ------------------------------------------------------------------ run
 
@@ -966,12 +932,11 @@ class WeightingApp:
         except ValueError:
             messagebox.showerror(
                 "Weighting",
-                f"Max and min weight must be numbers, decimals a whole number from 0 to {MAX_WEIGHT_DECIMALS}, "
-                "and Target N a number above 0 (or blank for the filtered n).",
+                "Min weight must be a number, and Target N a number above 0 (or blank for the filtered n).",
             )
             return
-        if self.config.cap <= 1 or self.config.floor <= 0 or self.config.floor >= 1:
-            messagebox.showerror("Weighting", "Max weight must be above 1 and min weight above 0 and below 1.")
+        if self.config.floor <= 0 or self.config.floor >= 1:
+            messagebox.showerror("Weighting", "Min weight must be above 0 and below 1.")
             return
         try:
             self.result = run_weighting(self.raw_df, self.blocks, self.config)
@@ -1017,12 +982,9 @@ class WeightingApp:
             messagebox.showinfo("Weighting", "Run the weighting first.")
             return
         try:
-            self._read_settings()  # decimals or column name changed since the run apply to this save
+            self._read_settings()  # a weight column name changed since the run applies to this save
         except ValueError:
-            messagebox.showerror(
-                "Weighting",
-                f"Decimals must be a whole number from 0 to {MAX_WEIGHT_DECIMALS}, and Target N a number above 0.",
-            )
+            messagebox.showerror("Weighting", "Min weight must be a number, and Target N a number above 0.")
             return
         if self.config.target_n != self.result.target_n:
             messagebox.showinfo("Weighting", "Target N has changed since the last run - run the weighting again first.")

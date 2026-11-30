@@ -29,6 +29,8 @@ from weighting_core import (  # noqa: E402
     run_weighting,
     save_config,
     write_outputs,
+    fixed_width_weights,
+    weight_decimals_for,
 )
 
 YELLOW = PatternFill(fill_type="solid", fgColor="FFFFFF00")
@@ -229,7 +231,8 @@ class RakeTests(unittest.TestCase):
             save_config(config, Path(tmp) / "setup.json")
             self.assertEqual(load_config(Path(tmp) / "setup.json").target_n, 1000)
         self.assertAlmostEqual(written.astype(float).sum(), 1000, places=9)
-        self.assertTrue(written.str.fullmatch(r"\d+\.\d{6}").all())
+        self.assertTrue((written.str.len() <= 12).all())  # still at most 12 characters when scaled up
+        self.assertEqual(written.str.len().nunique(), 1)
         config.target_n = -5
         with self.assertRaisesRegex(ValueError, "Target N"):
             run_weighting(_sample(), blocks, config)
@@ -247,22 +250,25 @@ class RakeTests(unittest.TestCase):
             written = pd.read_csv(Path(tmp) / "out.csv", dtype=str, keep_default_na=False)["weight"]
         self.assertAlmostEqual(written[600:].astype(float).sum(), 500, places=9)
 
-    def test_weight_decimals_set_a_fixed_width(self):
+    def test_weights_are_written_twelve_characters_wide(self):
         result, _blocks, config = self._run([[0.2, 0.3], [0.25, 0.25]], [[0.22, 0.28], [0.23, 0.27]])
-        for decimals in (4, 12):
-            config.weight_decimals = decimals
-            with tempfile.TemporaryDirectory() as tmp:
-                data_out = Path(tmp) / "out.csv"
-                write_outputs(_sample(), result, config, data_out, Path(tmp) / "report.xlsx")
-                text = pd.read_csv(data_out, dtype=str)["weight"]
-            self.assertTrue(text.str.fullmatch(rf"\d+\.\d{{{decimals}}}").all(), decimals)
-            self.assertAlmostEqual(text.astype(float).sum(), 600, places=9)
         with tempfile.TemporaryDirectory() as tmp:
-            save_config(config, Path(tmp) / "setup.json")
-            self.assertEqual(load_config(Path(tmp) / "setup.json").weight_decimals, 12)
-            config.weight_decimals = 13
-            with self.assertRaisesRegex(ValueError, "0 to 12"):
-                write_outputs(_sample(), result, config, Path(tmp) / "out.csv", Path(tmp) / "report.xlsx")
+            data_out = Path(tmp) / "out.csv"
+            write_outputs(_sample(), result, config, data_out, Path(tmp) / "report.xlsx")
+            text = pd.read_csv(data_out, dtype=str)["weight"]
+        self.assertTrue(text.str.fullmatch(r"\d\.\d{10}").all())  # weights under 10: 10 decimals
+        self.assertEqual(set(text.str.len()), {12})
+        self.assertAlmostEqual(text.astype(float).sum(), 600, places=9)
+
+    def test_the_width_leaves_room_for_larger_weights(self):
+        self.assertEqual(weight_decimals_for(np.array([0.5, 9.99])), 10)
+        self.assertEqual(weight_decimals_for(np.array([0.5, 12.3])), 9)  # 12.345678901
+        self.assertEqual(weight_decimals_for(np.array([150.0])), 8)
+        # Rounding that pushes a weight to 10 drops a decimal rather than writing 13 characters.
+        weights, decimals = fixed_width_weights(np.array([9.99999999996, 0.00000000004]), np.inf, 10.0)
+        self.assertEqual(decimals, 9)
+        self.assertTrue(all(len(f"{w:.{decimals}f}") <= 12 for w in weights))
+        self.assertAlmostEqual(float(weights.sum()), 10.0, places=9)
 
 
 class WinCrossMethodTests(unittest.TestCase):

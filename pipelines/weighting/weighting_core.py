@@ -27,13 +27,14 @@ DEFAULT_CAP = 4.0
 DEFAULT_FLOOR = 0.001  # no respondent is zeroed out or negative
 DEFAULT_TOLERANCE = 0.0001  # 0.01 percentage points
 DEFAULT_MAX_ITERATIONS = 500
-DEFAULT_WEIGHT_DECIMALS = 6
 WINCROSS_TOLERANCE = 0.00005  # WinCross sample balancing's default goodness-of-fit threshold
 METHOD_LABELS = {
     "rake": "Raking (multiplicative)",
     "wincross": "WinCross sample balancing (additive)",
 }
-MAX_WEIGHT_DECIMALS = 12  # a weight under 10 then still fits in a float's ~15 significant digits
+# Every weight is written at this width (characters, decimal point included): as many
+# decimals as fit beside the largest weight's whole part, e.g. 1.2345678901 or 12.345678901.
+WEIGHT_WIDTH = 12
 BLANK_TOKEN = "blank"
 REST_TOKEN = "*"
 
@@ -235,7 +236,6 @@ class WeightingConfig:
     cap: float = DEFAULT_CAP
     floor: float = DEFAULT_FLOOR
     weight_column: str = "weight"
-    weight_decimals: int = DEFAULT_WEIGHT_DECIMALS  # CSV writes every weight with exactly this many decimals
     target_n: float | None = None  # weights sum to this; None = the number of weighted respondents
     method: str = "rake"  # "rake" (multiplicative, capped) or "wincross" (additive sample balancing)
     base_weight_column: str = ""
@@ -302,7 +302,6 @@ def config_to_dict(config: WeightingConfig) -> dict:
         "cap": config.cap,
         "floor": config.floor,
         "weight_column": config.weight_column,
-        "weight_decimals": config.weight_decimals,
         "target_n": config.target_n,
         "method": config.method,
         "base_weight_column": config.base_weight_column,
@@ -355,7 +354,6 @@ def config_from_dict(data: dict) -> WeightingConfig:
         cap=float(data.get("cap", DEFAULT_CAP)),
         floor=float(data.get("floor", DEFAULT_FLOOR)),
         weight_column=str(data.get("weight_column", "weight")),
-        weight_decimals=int(data.get("weight_decimals", DEFAULT_WEIGHT_DECIMALS)),
         target_n=float(data["target_n"]) if data.get("target_n") else None,
         method=str(data.get("method", "rake")) if data.get("method") in METHOD_LABELS else "rake",
         base_weight_column=str(data.get("base_weight_column", "")),
@@ -1137,6 +1135,26 @@ def rounded_weights(weights: np.ndarray, cap: float, decimals: int = 6, total: f
     return np.round(out, decimals)
 
 
+def weight_decimals_for(weights: np.ndarray, width: int = WEIGHT_WIDTH) -> int:
+    """Decimals that keep every weight at most ``width`` characters: what is left
+    beside the largest weight's whole part and the decimal point."""
+    whole = len(str(int(np.floor(float(np.max(weights)))))) if len(weights) else 1
+    return max(0, width - whole - 1)
+
+
+def fixed_width_weights(weights: np.ndarray, cap: float, total: float | None, width: int = WEIGHT_WIDTH):
+    """The weights rounded (still summing to total) with the most decimals that keep
+    every one at most ``width`` characters; returns (rounded weights, decimals)."""
+    n = len(weights)
+    scaled = weights * ((float(n) if total is None else float(total)) / weights.sum()) if n else weights
+    decimals = weight_decimals_for(scaled, width)
+    while True:
+        rounded = rounded_weights(weights, cap, decimals, total)
+        if decimals == 0 or all(len(f"{w:.{decimals}f}") <= width for w in rounded):
+            return rounded, decimals
+        decimals -= 1  # rounding pushed the largest weight up a digit (9.9999999999 -> 10.0000000000)
+
+
 def existing_column(columns, name: str) -> str | None:
     """The data column matching name exactly, else ignoring case and surrounding spaces; None if there is none."""
     wanted = name.strip()
@@ -1147,13 +1165,10 @@ def existing_column(columns, name: str) -> str | None:
 
 
 def write_outputs(df: pd.DataFrame, result: RakeResult, config: WeightingConfig, data_out: Path, report_out: Path) -> None:
-    decimals = config.weight_decimals
-    if not 0 <= decimals <= MAX_WEIGHT_DECIMALS:
-        raise ValueError(f"Weight decimals must be 0 to {MAX_WEIGHT_DECIMALS}.")
     out = df.copy()
-    weights = rounded_weights(result.weights, result.cap, decimals, result.target_n)
+    weights, decimals = fixed_width_weights(result.weights, result.cap, result.target_n)
     if data_out.suffix.lower() not in (".xlsx", ".xlsm"):
-        # Fixed decimals so every weight in the CSV has the same width (1.500000, not 1.5).
+        # Every weight in the CSV the same width, at most WEIGHT_WIDTH characters (1.2345678901).
         weights = np.array([f"{w:.{decimals}f}" for w in weights], dtype=object)
     # An existing column (any case, e.g. WEIGHT for "weight") is filled in place, keeping its name and position.
     name = existing_column(out.columns, config.weight_column) or config.weight_column
@@ -1210,7 +1225,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-row", type=int, default=None)
     parser.add_argument("--cap", type=float, default=None)
     parser.add_argument("--target-n", type=float, default=None, help="Weights sum to this (default: weighted respondents; 0 = default)")
-    parser.add_argument("--decimals", type=int, default=None, help=f"Weight decimals (default {DEFAULT_WEIGHT_DECIMALS})")
     parser.add_argument(
         "--filter", default=None, help='Sample filter, e.g. "TIMESERIES (MAX) AND QSTYPE (1)" ("" = everyone)'
     )
@@ -1221,8 +1235,6 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config(args.config)
     if args.cap is not None:
         config.cap = args.cap
-    if args.decimals is not None:
-        config.weight_decimals = args.decimals
     if args.target_n is not None:
         config.target_n = args.target_n or None
     if args.filter is not None:
