@@ -9,7 +9,6 @@ remains inside each specialist application or pipeline module.
 | Project Startup | launcher action | project root |
 | WinCross Table Generator | launcher action (**Run Table Gen**): runs Table Gen's pipeline in the background on the newest final questionnaire DOCX and its PDF in `Job\Table Gen` (Project Startup puts them there), then shows a popup with **Open Folder** / **Open Tables**. `TABLES.autogen.txt` goes in `Job\Table Gen`; RAW, JSON, BANNERS, COVER and `Table Gen log.txt` go in `Job\Table Gen\Extra Outputs`. The Table Gen window (`survey_pipeline_gui.py`) still works on its own for several surveys at once. | `Job\Table Gen` |
 | Table Merger | Sheet Merge app (writes the Combined Demographics carry-over after a timeseries merge) | `Data` |
-| Sample Append | launcher dialog over `pipelines\table_merger\sample_append.py` | `Data` |
 | Open-End Coder | OE app (drafts first code lists through **Prepare Claude Review**) | `Data\Partial\Open Ends` or `Data\Partial\OEs` (created on launch) |
 | Sample Quota Checker | Quota app | `Data` |
 | Sample Weighting | Weighting app (`pipelines\weighting\weighting_gui.py`) | `Data` |
@@ -57,8 +56,8 @@ touching its live folders. While it is on (it is remembered between sessions):
   already saved beside the live data is read as the starting point but never
   written to.
 
-TOMAS does not follow the switch yet. Sample Append and Project
-Startup always write to the project as usual.
+TOMAS does not follow the switch yet. Project Startup always writes to the
+project as usual.
 
 ## Folders the apps remember
 
@@ -163,8 +162,6 @@ Outlook: the new Outlook app (`olk.exe`) does not let other programs read
 emails, so with it the button says so and attachments have to be dragged to the
 Desktop or a folder first.
 
-Sample Append defaults to the newest `Data\NPA####ts*.csv` and remembers the
-project's column mapping (`DATA_COLUMN=SAMPLE_COLUMN`) in the project manifest.
 When any packaged EXE is older than its source, the Activity log says so and
 points to `rebuild_apps.bat`.
 

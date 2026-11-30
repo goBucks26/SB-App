@@ -38,7 +38,7 @@ if (TCL_ROOT / "tcl8").exists():
 # Repo modules the launcher imports, listed so the analysis bundles what *they* import.
 REPO_MODULES = [
     "survey_ops_lite", "survey_launcher_core", "project_status", "cover_prep", "platform_features",
-    "packaged_apps", "brand", "launch_paths", "sample_append", "prelim_qc", "oe_draft_codelist",
+    "packaged_apps", "brand", "launch_paths", "prelim_qc", "oe_draft_codelist",
     "oe_codelist_eval",
 ]
 hiddenimports = REPO_MODULES + collect_submodules("tkinter")

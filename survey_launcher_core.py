@@ -164,15 +164,6 @@ TOOLS: tuple[ToolSpec, ...] = (
         create_on_launch=False,
     ),
     ToolSpec(
-        key="sample_append",
-        label="Sample Append",
-        create_work_dir=("Data",),
-        existing_work_dirs=(("Data",),),
-        entry_candidates=(),
-        create_on_launch=False,
-        internal_action="sample_append",
-    ),
-    ToolSpec(
         key="open_end_coder",
         label="Open-End Coder",
         # The coding session is created in Data\Partial\OEs when the job has no open-end folder yet.
@@ -1268,57 +1259,6 @@ def _import_pipeline_module(folder: str, module: str, app_root: Path = APP_ROOT)
     if path not in sys.path:
         sys.path.insert(0, path)
     return __import__(module)
-
-
-def default_append_data_file(context: ProjectContext) -> Path | None:
-    """Newest Data/NPA####ts*.csv (falls back to NPA####*.csv), skipping earlier append outputs."""
-    data_dir = resolve_relative_directory(context.project_root, ("Data",))
-    if data_dir is None:
-        return None
-    pattern = re.compile(rf"^{re.escape(context.survey_id)}[A-Za-z0-9_]*$", re.IGNORECASE)
-    candidates = [
-        p for p in data_dir.glob("*.csv")
-        if pattern.match(p.stem) and not p.stem.casefold().endswith("_append")
-    ]
-    timeseries = [p for p in candidates if p.stem.casefold().startswith(f"{context.survey_id.casefold()}ts")]
-    pool = timeseries or candidates
-    return max(pool, key=lambda p: p.stat().st_mtime) if pool else None
-
-
-def remembered_append_columns(context: ProjectContext) -> str:
-    tool = load_manifest(context).get("tools", {}).get("sample_append", {})
-    return str(tool.get("columns", "")) if isinstance(tool, dict) else ""
-
-
-def run_sample_append(
-    context: ProjectContext,
-    data_path: Path,
-    sample_path: Path,
-    columns_text: str,
-    *,
-    waves: str = "latest",
-    app_root: Path = APP_ROOT,
-) -> Any:
-    """Run the sample append for this project and remember the column mapping."""
-    sample_append = _import_pipeline_module("table_merger", "sample_append", app_root)
-    columns: dict[str, str] = {}
-    for item in re.split(r"[,;\n]+", columns_text):
-        data_col, _, sample_col = item.strip().partition("=")
-        if data_col.strip() and sample_col.strip():
-            columns[sample_col.strip()] = data_col.strip()
-    if not columns:
-        raise ValueError("Enter at least one DATA_COLUMN=SAMPLE_COLUMN pair.")
-    wave_arg: str | list[str] = waves if waves in {"latest", "all"} else [w.strip() for w in waves.split(",") if w.strip()]
-    result = sample_append.append_sample_columns(data_path, sample_path, columns, waves=wave_arg)
-    manifest = load_manifest(context)
-    tools = manifest.setdefault("tools", {})
-    tools["sample_append"] = {
-        "work_dir": context.relative_display(data_path.parent),
-        "last_launched_at": utc_now(),
-        "columns": ", ".join(f"{data}={sample}" for sample, data in columns.items()),
-    }
-    save_manifest(context, manifest)
-    return result
 
 
 def run_prelim_qc(

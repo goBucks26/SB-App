@@ -29,7 +29,7 @@ MARKERS = ("survey_ops_lite.py", "survey_launcher_core.py")
 # Modules the launcher imports while running (its own and the in-launcher actions).
 SELF_CHECK_MODULES = (
     "survey_ops_lite", "survey_launcher_core", "project_status", "platform_features", "packaged_apps",
-    "cover_prep", "brand", "sample_append", "prelim_qc", "oe_draft_codelist", "oe_codelist_eval",
+    "cover_prep", "brand", "prelim_qc", "oe_draft_codelist", "oe_codelist_eval",
     "oe_embeddings", "fastembed",
 )
 

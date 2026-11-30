@@ -131,11 +131,9 @@ The launcher's Project status panel (`project_status.py`) derives each step's
 state from project files only; it replaces the dashboard's hand-ticked checklist
 for daily work.
 
-The launcher is the single starting point: it also runs Sample Append and
+The launcher is the single starting point: it also runs Table Gen and
 Preliminary QC itself, and opens the repository dashboard and browser
-workbench. Sample Append defaults to the newest `Data\NPA####ts*.csv` and
-stores the column mapping in the manifest; Preliminary QC writes to
-`Job\QC\<timestamp>`. The Activity log lists stale packaged EXEs.
+workbench. Preliminary QC writes to `Job\QC\<timestamp>`. The Activity log lists stale packaged EXEs.
 
 ## Local browser workbench
 
@@ -560,7 +558,7 @@ not part of the main daily production flow.
 
 ## Sample append (replaces per-project R scripts)
 
-`pipelines\table_merger\sample_append.py` (launcher: Sample Append) fills
+`pipelines\table_merger\sample_append.py` (command line only; no longer in the launcher) fills
 data columns from a sample file by ID for the latest wave, copying values as
 text. It never overwrites the input, writes `<data>_append.csv`, moves an
 existing output to `Data\Backups\`, and stops if a respondent's ID is
