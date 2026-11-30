@@ -48,9 +48,10 @@ source changes so the coder can review it.
 ## Views
 
 1. **Code Responses** is the primary workspace. Codes are assigned in slot
-   order to one respondent record at a time. Applying to identical text is an
-   explicit bulk action that writes a separate assignment for every record.
-   **Save & Next Pending** is the main button.
+   order to one respondent record at a time. **Save Assignment** saves the
+   record's codes, flag and note, then moves to the next Pending record (the
+   next one below in the list, else the first above; with none in the current
+   filters it switches to the Pending filter; with none left it stays put).
 2. **Codebook** manages category labels and supercategory grouping as secondary
    metadata. Renaming a category does not alter respondent assignments.
    **Import Codes...** (in Project Inputs) takes a working code list

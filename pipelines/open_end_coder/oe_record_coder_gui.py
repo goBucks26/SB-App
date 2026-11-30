@@ -75,6 +75,19 @@ def default_session_path(context: LaunchContext) -> Path:
     return base / f"{survey_name}.oe_session.sqlite"
 
 
+def next_pending_id(order_before: list[int], responses, saved_id: int) -> int | None:
+    """The record Save Assignment moves to: the first Pending one (no codes saved yet,
+    not flagged) that came after the saved record in the list as it was, else the first
+    Pending one before it. None when there is none."""
+    pending = [item.id for item in responses if not item.override_active and not item.flagged and item.id != saved_id]
+    if not pending:
+        return None
+    position = {response_id: index for index, response_id in enumerate(order_before)}
+    saved_at = position.get(saved_id, -1)
+    later = [response_id for response_id in pending if position.get(response_id, len(order_before)) > saved_at]
+    return later[0] if later else pending[0]
+
+
 def oe_output_folder(session_path: Path, work_dir: Path | None) -> Path:
     """Where every open-end output goes (coded CSV, WinCross table, audit, codebook):
     the job's Data\\Partial\\OEs, i.e. the session's own OEs folder, else the launcher's
@@ -223,9 +236,6 @@ class RecordCoderApp:
         checks = ttk.Frame(setup)
         checks.grid(row=2, column=2, padx=4, pady=5, sticky="w")
         ttk.Checkbutton(checks, text="Recheck 98s, flagged responses and codes", variable=self.recheck_var).pack(anchor="w")
-        ttk.Button(setup, text="Import Review Workbook...", command=self.import_review_workbook).grid(
-            row=2, column=3, columnspan=2, padx=4, pady=5, sticky="e"
-        )
         ttk.Button(setup, text="Prepare Claude Review", command=self.prepare_claude_review).grid(
             row=2, column=5, padx=6, pady=5
         )
@@ -385,15 +395,10 @@ class RecordCoderApp:
 
         actions = ttk.Frame(editor)
         actions.pack(fill=tk.X)
-        ttk.Button(
-            actions, text="Save & Next Pending", command=lambda: self.save_assignment(next_pending=True),
-            style="Accent.TButton",
-        ).pack(side=tk.LEFT)
-        ttk.Button(actions, text="Save Assignment", command=self.save_assignment).pack(side=tk.LEFT, padx=(6, 0))
-
-        bulk_actions = ttk.Frame(editor)
-        bulk_actions.pack(fill=tk.X, pady=(6, 0))
-        ttk.Button(bulk_actions, text="Apply to Matching Text", command=self.apply_matching_text).pack(side=tk.LEFT)
+        # Saves, then moves to the next Pending record when there is one.
+        ttk.Button(actions, text="Save Assignment", command=self.save_assignment, style="Accent.TButton").pack(
+            side=tk.LEFT
+        )
 
     def _build_codebook_tab(self, tab: ttk.Frame) -> None:
         controls = ttk.Frame(tab)
@@ -906,30 +911,40 @@ class RecordCoderApp:
         ttk.Button(buttons, text="Copy Line", command=copy).pack(side=tk.LEFT)
         ttk.Button(buttons, text="Open Folder", command=lambda: os.startfile(str(prepared.folder))).pack(side=tk.LEFT, padx=6)
         ttk.Button(buttons, text="Refresh", command=refresh).pack(side=tk.LEFT)
+        # For a review whose coding did not reach this session by itself: one done elsewhere
+        # (e.g. Claude in the browser), a run that stopped, or a workbook corrected by hand.
+        ttk.Button(
+            buttons, text="Import a Finished Workbook...",
+            command=lambda: self.import_review_workbook(initial_folder=prepared.folder, parent=window),
+        ).pack(side=tk.LEFT, padx=6)
         run_button = ttk.Button(buttons, text="Run with Claude", command=run, state="normal" if cli else "disabled")
         run_button.pack(side=tk.RIGHT)
         if not cli:
             ttk.Label(outer, text="Run with Claude needs the Claude Code command-line tool; it was not found.").pack(anchor="w")
         copy()
 
-    def import_review_workbook(self) -> None:
+    def import_review_workbook(self, initial_folder: Path | None = None, parent=None) -> None:
+        """A finished review workbook's codes and assignments into the session (from the
+        Claude Review window: Import a Finished Workbook)."""
         import oe_gui_review as review
 
         try:
             session = self._session_required()
         except Exception as exc:
-            messagebox.showerror("Import review", str(exc))
+            messagebox.showerror("Import review", str(exc), parent=parent)
             return
         picked = filedialog.askopenfilename(
             title="Select Review Workbook",
-            initialdir=str(session.path.parent),
+            initialdir=str(initial_folder or session.path.parent),
             filetypes=[("Review workbooks", "*.xlsx"), ("All files", "*.*")],
+            parent=parent,
         )
         if not picked:
             return
         if not messagebox.askyesno(
             "Import review",
             "Write this review's codes and assignments into the session? Responses that already have codes are left as they are.",
+            parent=parent,
         ):
             return
         try:
@@ -1452,10 +1467,14 @@ class RecordCoderApp:
         self.add_assignment_code()
         self.notify_shared_category_label(question, item)
 
-    def save_assignment(self, *, next_pending: bool = False) -> None:
+    def save_assignment(self) -> None:
+        """Save this record's codes, flag and note, then move to the next Pending record:
+        the next one below it in the list, else the first one above; with none in the
+        current filters, the Pending filter's first record; with none left, stay here."""
         if self.session is None or self.selected_response_id is None:
             return
         response_id = self.selected_response_id
+        order_before = [item.id for item in self.responses]
         try:
             response = self.session.set_assignment(
                 response_id,
@@ -1470,12 +1489,17 @@ class RecordCoderApp:
             f"Saved {response.record_key}: {', '.join(response.final_codes) if response.final_codes else '(no codes)'}."
         )
         self.refresh_review()
-        if next_pending:
+        self.refresh_responses(preserve_response_id=response_id)
+        next_id = next_pending_id(order_before, self.responses, response_id)
+        if next_id is None and self.response_filter_var.get() != "Pending":
+            # None in the current filters: look among all pending records of this question.
             self.response_filter_var.set("Pending")
-            self.selected_response_id = None
-            self.refresh_responses()
-        else:
             self.refresh_responses(preserve_response_id=response_id)
+            next_id = next_pending_id(order_before, self.responses, response_id)
+        if next_id is not None:
+            self.refresh_responses(preserve_response_id=next_id)
+        else:
+            self.status_var.set(self.status_var.get() + " No pending records left in this question.")
 
     def reset_assignment(self) -> None:
         if self.session is None or self.selected_response_id is None:
@@ -1491,32 +1515,6 @@ class RecordCoderApp:
         self.refresh_responses(preserve_response_id=response.id)
         self.refresh_review()
         self.status_var.set(f"Restored original codes for {response.record_key}.")
-
-    def apply_matching_text(self) -> None:
-        if self.session is None or self.selected_response_id is None:
-            return
-        response = self.session.response(self.selected_response_id)
-        max_timeseries = self.session.max_timeseries()
-        all_responses = self.session.list_responses(response.question_id, timeseries=max_timeseries)
-        count = sum(1 for item in all_responses if item.verbatim == response.verbatim)
-        if not messagebox.askyesno(
-            "Apply to matching text",
-            f"Assign {', '.join(self.working_codes) if self.working_codes else '(no codes)'} to all {count} "
-            "records with this exact response text?\n\nEach affected record will receive its own explicit assignment.",
-        ):
-            return
-        try:
-            changed = self.session.apply_to_matching_text(
-                response.id,
-                self.working_codes,
-                timeseries=max_timeseries,
-            )
-        except Exception as exc:
-            messagebox.showerror("Bulk coding failed", str(exc))
-            return
-        self.refresh_responses(preserve_response_id=response.id)
-        self.refresh_review()
-        self.status_var.set(f"Applied explicit assignments to {changed} matching records.")
 
     def cleanup_other_code(self) -> None:
         """Codebook tab: remove a code from this question's records wherever another

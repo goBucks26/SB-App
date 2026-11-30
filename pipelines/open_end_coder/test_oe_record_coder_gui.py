@@ -11,6 +11,33 @@ import oe_record_coder_core as core  # noqa: E402
 import oe_record_coder_gui as gui  # noqa: E402
 
 
+class NextPendingTests(unittest.TestCase):
+    """Save Assignment moves to the next Pending record."""
+
+    @staticmethod
+    def rows(*specs):
+        from types import SimpleNamespace
+
+        # (id, coded, flagged)
+        return [SimpleNamespace(id=i, override_active=coded, flagged=flagged) for i, coded, flagged in specs]
+
+    def test_the_next_pending_record_below_then_wraps_to_the_top(self) -> None:
+        order = [1, 2, 3, 4, 5]
+        after = self.rows((1, False, False), (2, True, False), (3, True, False), (4, True, True), (5, False, False))
+        self.assertEqual(gui.next_pending_id(order, after, 3), 5)  # 4 is flagged, not pending
+        after = self.rows((1, False, False), (2, True, False), (3, True, False), (4, True, False), (5, True, False))
+        self.assertEqual(gui.next_pending_id(order, after, 3), 1)  # none below: the first above
+
+    def test_with_the_pending_filter_the_saved_record_drops_out_of_the_list(self) -> None:
+        order = [10, 11, 12]  # the Pending list before saving 11
+        after = self.rows((10, False, False), (12, False, False))
+        self.assertEqual(gui.next_pending_id(order, after, 11), 12)
+
+    def test_nothing_pending_stays_put(self) -> None:
+        self.assertIsNone(gui.next_pending_id([1, 2], self.rows((1, True, False), (2, True, False)), 1))
+        self.assertIsNone(gui.next_pending_id([1], self.rows((1, False, False)), 1))  # only the saved one
+
+
 class OutputFolderTests(unittest.TestCase):
     def test_the_coded_csv_defaults_to_the_oes_folder_not_beside_the_data(self) -> None:
         from types import SimpleNamespace
