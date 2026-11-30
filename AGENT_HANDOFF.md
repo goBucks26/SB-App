@@ -184,14 +184,17 @@ Current constants are:
 
 ```text
 Normal:           OV,OI,O%,BR,RV,S2,P0,SA,SP
-Unranked summary: OV,OI2,O%,BR,RV,S2,P0,SA,SP
-Ranked summary:   OV,OD,OI2,O%,R%,BR,RV,S2,P0,SA,SP
+Unranked summary: OV,OI,O%,BR,RV,S2,P0,SA,SP
+Ranked summary:   OV,OD,OI,O%,R%,BR,RV,S2,P0,SA,SP
 ```
+
+Summary tables use `OI`, as analysts' finished jobs mostly do (they used `OI2`
+until Nov 2026; existing files that carry `OI2`, such as trend tables, keep it).
 
 Rank battery comparison summaries, including intensity/total/difference
 summaries for more/less likely, favorable/unfavorable, convincing,
-describes-well, focus importance, 0-10 favorability, and candidate
-describes-better batteries.
+describes-well, focus importance, 0-10 importance, 0-10 favorability, and
+candidate describes-better batteries.
 
 Do not rank:
 
@@ -199,7 +202,7 @@ Do not rank:
 - Candidate Communication summaries, including the two-question digital/mail
   version and the four-question supporting/attacking version
 
-These exceptions deliberately use the unranked `OI2` banner.
+These exceptions deliberately use the unranked summary banner.
 
 ### Past presidential vote
 
@@ -522,8 +525,8 @@ For cumulative imports:
 - Existing user overrides are preserved and flagged for review when the source
   changes; they are not silently replaced.
 
-Codebook metadata imports preserve and report differing nonblank metadata by
-default. Only the explicit “Overwrite existing metadata” action replaces it.
+Codebook metadata imports (Import Codes...) preserve and report differing
+nonblank metadata. Only the report's explicit **Overwrite These** replaces it.
 WinCross exports are generated from effective row assignments and current
 metadata, with supercategory NETs, direction summaries, Other at the bottom,
 and ungrouped None/Don't know retained when present.

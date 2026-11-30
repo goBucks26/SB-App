@@ -70,8 +70,8 @@ class CandidateCommunicationGroup:
 Rule = Callable[[Table, Question], None]
 
 BANNER = "OV,OI,O%,BR,RV,S2,P0,SA,SP"
-SUMMARY_BANNER_OI2 = "OV,OI2,O%,BR,RV,S2,P0,SA,SP"
-RANKED_SUMMARY_BANNER = "OV,OD,OI2,O%,R%,BR,RV,S2,P0,SA,SP"
+SUMMARY_BANNER = "OV,OI,O%,BR,RV,S2,P0,SA,SP"
+RANKED_SUMMARY_BANNER = "OV,OD,OI,O%,R%,BR,RV,S2,P0,SA,SP"
 LIKELY_SUMMARY_BANNER = RANKED_SUMMARY_BANNER
 SKIP_LABEL_RE = re.compile(r"\b(refused)\b", re.IGNORECASE)
 ITEM_PREFIX_RE = re.compile(r"^\s*([a-zA-Z])\s*[\.\)\:]\s*(.*)$")
@@ -1754,6 +1754,52 @@ def rule_focus_importance_0_10(table: Table, q: Question) -> None:
     ]
 
 
+IMPORTANCE_WORD_RE = re.compile(r"\bimportan(?:t|ce)\b")
+# 0-10 scales that have their own rule (or are not about importance at all).
+IMPORTANCE_0_10_EXCLUDED_WORDS = ("focus", "favorab", "motivat", "likel", "convinc", "approv")
+
+
+def is_importance_0_10_question(q: Question) -> bool:
+    """A 0-10 importance rating (codes 0-11, 11 = don't know) whose question
+    asks how important something is, e.g. "Use a scale from 0 to 10 and let me
+    know how important each is". Focus, favorability, motivation, likelihood,
+    convincing and approval scales are left to their own rules."""
+    values: List[int] = []
+    for opt in q.options:
+        if not is_int_value(opt.value):
+            return False
+        values.append(int(opt.value))
+    if values != list(range(0, 12)):
+        return False
+    title = clean_text(q.title).casefold()
+    if not IMPORTANCE_WORD_RE.search(title):
+        return False
+    if any(word in title for word in IMPORTANCE_0_10_EXCLUDED_WORDS):
+        return False
+    return not is_favorability_question(q) and not is_focus_importance_0_10_question(q)
+
+
+def rule_importance_0_10(table: Table, q: Question) -> None:
+    if not is_importance_0_10_question(q):
+        return
+    item = item_remainder(q.item_text)
+    if item and re.search(r"\bissues?\b", clean_text(q.title).casefold()):
+        # "Here is a list of issues ... how important each is" -> "Important Issues - <item>"
+        set_header_rule(table, "importance", f"Q{q.qid}. Important Issues - {item}")
+    table.lines = [
+        " TOTAL ANSWERING^TN^1",
+        f" Very important^Q{q.qid} (9-10)^NS",
+        " Somewhat important^(6-8)^NS",
+        " Neither^(5)^NS",
+        " Somewhat not important^(2-4)^NS",
+        " Not at all important^(0-1)^NS",
+        " (Don't know)^(11)^NS",
+        " ^ ^NS,DV",
+        " TOTAL IMPORTANT^(6-10)^NS",
+        " TOTAL NOT IMPORTANT^(0-4)^NS",
+    ]
+
+
 def rule_favorability_0_10(table: Table, q: Question) -> None:
     if not is_favorability_question(q):
         return
@@ -2003,7 +2049,7 @@ def rule_describes_well_5pt(table: Table, q: Question) -> None:
         set_header_rule(table, "describes-well-5pt", f"Q{q.qid}. Describes {name} - {item}")
     else:
         set_header_rule(table, "describes-well-5pt", f"Q{q.qid}. Describes - {item}")
-    table.banner = SUMMARY_BANNER_OI2
+    table.banner = SUMMARY_BANNER
 
     table.lines = [" TOTAL ANSWERING^TN^1"]
     if profile.first_selector == "1":
@@ -2516,7 +2562,7 @@ def build_communication_summary(digital_q: Question, mail_q: Question, idx: int)
     subject = communication_subject(digital_q) or communication_subject(mail_q) or "Candidate"
     t = Table(
         table_id=table_id,
-        banner=SUMMARY_BANNER_OI2,
+        banner=SUMMARY_BANNER,
         header=format_generated_header(f"Summary Table - {subject} Communication"),
         lines=[],
     )
@@ -2700,7 +2746,7 @@ def build_candidate_communication_summary(
     qid_range = f"{group.first_qid}-Q{group.last_qid}"
     table = Table(
         table_id=make_table_id(qid_range, idx),
-        banner=SUMMARY_BANNER_OI2,
+        banner=SUMMARY_BANNER,
         header=format_generated_header(
             f"Q{qid_range}. Summary Table - Candidate Communication"
         ),
@@ -3136,7 +3182,7 @@ def rule_past_presidential_vote(table: Table, q: Question) -> None:
     year = past_presidential_vote_year(q)
     header = f"Q{q.qid}. {year} Vote for President" if year else f"Q{q.qid}. Vote for President"
     set_header_rule(table, "past_presidential_vote", header)
-    table.banner = SUMMARY_BANNER_OI2
+    table.banner = SUMMARY_BANNER
 
     full_rows = [*first_two, other, did_not_vote]
     if refused is not None:
@@ -4123,6 +4169,50 @@ def build_focus_importance_summary_tables(
     return tables, idx
 
 
+def build_importance_summary_tables(
+    qnum: str,
+    items: List[Question],
+    idx: int,
+) -> Tuple[List[Table], int]:
+    """A 0-10 importance battery (rule_importance_0_10): Very Important (9-10),
+    Total Important (6-10), and each item's Very Important minus Total Not
+    Important (0-4)."""
+    if len(items) <= 1 or not all(is_importance_0_10_question(q) for q in items):
+        return [], idx
+    labels = [focus_importance_summary_item_label(q) for q in items]
+    if any(not label for label in labels):
+        return [], idx
+
+    tables: List[Table] = []
+    for header, selector in (("Very Important", "9-10"), ("Total Important", "6-10")):
+        idx += 1
+        table = Table(
+            table_id=make_table_id(f"{qnum}sum", idx),
+            banner=RANKED_SUMMARY_BANNER,
+            header=format_generated_header(f"Q{qnum}. Summary Table - {header}"),
+            lines=[" TOTAL ANSWERING^TN^0"],
+        )
+        for q, label in zip(items, labels):
+            table.lines.append(f" {label}^Q{q.qid} ({selector})^NS")
+        tables.append(table)
+
+    idx += 1
+    difference = Table(
+        table_id=make_table_id(f"{qnum}sum", idx),
+        banner=RANKED_SUMMARY_BANNER,
+        header=format_generated_header(f"Q{qnum}. Summary Table - Very Important minus Total Not Important"),
+        lines=[" TOTAL ANSWERING^TN^0"],
+    )
+    for selector in ("9-10", "0-4"):
+        for q, label in zip(items, labels):
+            difference.lines.append(f" {label}^Q{q.qid} ({selector})^HR,NS")
+    count = len(items)
+    for position, label in enumerate(labels, start=1):
+        difference.lines.append(f" {label}^CALC V{position} - V{count + position}^NS")
+    tables.append(difference)
+    return tables, idx
+
+
 def build_battery_summary_tables(qnum: str, items: List[Question], idx: int) -> Tuple[List[Table], int]:
     if len(items) <= 1:
         return [], idx
@@ -4132,6 +4222,9 @@ def build_battery_summary_tables(qnum: str, items: List[Question], idx: int) -> 
     focus_tables, idx = build_focus_importance_summary_tables(qnum, items, idx)
     if focus_tables:
         return focus_tables, idx
+    importance_tables, idx = build_importance_summary_tables(qnum, items, idx)
+    if importance_tables:
+        return importance_tables, idx
     # 0-10 favorability batteries get no summary table: analysts deleted the
     # former "Extremely Unfavorable (0)" summary from every finished job.
     if all(is_favorability_0_10_summary_candidate(q) for q in items):
@@ -4328,7 +4421,7 @@ def build_direction_summary(q2: Question, q3: Question, idx: int) -> Tuple[Table
     table_id = make_table_id(f"{q2.qid}/{q3.qid}", idx)
     t = Table(
         table_id=table_id,
-        banner=SUMMARY_BANNER_OI2,
+        banner=SUMMARY_BANNER,
         header=format_generated_header(
             f"Q{q2.qid}/Q{q3.qid}. Summary Table - {direction_summary_subject(q2)}"
         ),
@@ -5258,7 +5351,7 @@ def build_combined_demographics(
     idx += 1
     t = Table(
         table_id=f"TQCombined^{idx}",
-        banner=SUMMARY_BANNER_OI2,
+        banner=SUMMARY_BANNER,
         header=format_generated_header("Combined Demographics"),
         lines=[]
     )
@@ -5353,7 +5446,7 @@ def append_static_tables(tables: List[Table], idx: int) -> int:
     )
     add(
         "TURBANICITY",
-        SUMMARY_BANNER_OI2,
+        SUMMARY_BANNER,
         "Urbanicity",
         [
             " TOTAL ANSWERING^TN^1",
@@ -5407,7 +5500,7 @@ def append_static_tables(tables: List[Table], idx: int) -> int:
     )
     add(
         "TPARTISANSCORE",
-        SUMMARY_BANNER_OI2,
+        SUMMARY_BANNER,
         "Partisanship Score",
         [
             " TOTAL ANSWERING^TN^1",
@@ -5432,7 +5525,7 @@ def append_static_tables(tables: List[Table], idx: int) -> int:
     )
     add(
         "TCOLLEGESCORE",
-        SUMMARY_BANNER_OI2,
+        SUMMARY_BANNER,
         "College Graduate Score",
         [
             " TOTAL ANSWERING^TN^1",
@@ -5456,7 +5549,7 @@ def append_static_tables(tables: List[Table], idx: int) -> int:
     )
     add(
         "TLANG",
-        SUMMARY_BANNER_OI2,
+        SUMMARY_BANNER,
         "Interview language",
         [
             " TOTAL ANSWERING^TN^1",
@@ -5466,7 +5559,7 @@ def append_static_tables(tables: List[Table], idx: int) -> int:
     )
     add(
         "TINTERVIEWTYPE",
-        SUMMARY_BANNER_OI2,
+        SUMMARY_BANNER,
         "Interview type",
         [
             " TOTAL ANSWERING^TN^1",
@@ -5759,6 +5852,7 @@ def main(infile: str, outfile: str) -> None:
 
     rules: List[Rule] = [
         rule_focus_importance_0_10,
+        rule_importance_0_10,
         rule_favorability_0_10,
         rule_favorability_4pt,
         rule_more_less_favorability_4pt,

@@ -22,6 +22,7 @@ from wincrossTableCompile import (  # noqa: E402
     format_question_title,
     format_question_title_numbers,
     is_age_bucket_10,
+    is_importance_0_10_question,
     parse_survey,
     rule_describes_well_5pt,
     rule_candidate_battery_header,
@@ -29,6 +30,7 @@ from wincrossTableCompile import (  # noqa: E402
     rule_convincing_placeholder,
     rule_favorability_0_10,
     rule_focus_importance_0_10,
+    rule_importance_0_10,
     rule_more_less_favorability_4pt,
     rule_motivation_to_vote,
     rule_party_on_file,
@@ -54,6 +56,142 @@ class WincrossTableCompileTests(unittest.TestCase):
             item_text=item_text,
             options=[ResponseOption(str(i), str(i)) for i in range(12)],
         )
+
+    @staticmethod
+    def importance_item(qid: str, item_text: str | None, title: str = "", top: int = 11) -> Question:
+        return Question(
+            qid=qid,
+            qnum="7",
+            title=title or (
+                "Here is a list of issues facing the Phoenix Mayor.  Use a scale from 0 to 10 "
+                "and let me know how important each is"
+            ),
+            item_text=item_text,
+            options=[ResponseOption(str(i), str(i)) for i in range(top + 1)],
+        )
+
+    def test_importance_0_10_groups_the_scale_like_a_finished_job(self) -> None:
+        """NPA3889 Q7a, as analysts finish it."""
+        q = self.importance_item("7a", "a. Fighting crime and making Phoenix a safe place to raise a family")
+        table = default_table(q, "TQ7a^9012")
+
+        rule_importance_0_10(table, q)
+
+        self.assertEqual(
+            table.header,
+            "Q7a. Important Issues - Fighting crime and making Phoenix a safe place to raise a family",
+        )
+        self.assertEqual(
+            table.lines,
+            [
+                " TOTAL ANSWERING^TN^1",
+                " Very important^Q7a (9-10)^NS",
+                " Somewhat important^(6-8)^NS",
+                " Neither^(5)^NS",
+                " Somewhat not important^(2-4)^NS",
+                " Not at all important^(0-1)^NS",
+                " (Don't know)^(11)^NS",
+                " ^ ^NS,DV",
+                " TOTAL IMPORTANT^(6-10)^NS",
+                " TOTAL NOT IMPORTANT^(0-4)^NS",
+            ],
+        )
+
+    def test_importance_battery_gets_three_summary_tables(self) -> None:
+        items = [
+            self.importance_item("7a", "a. Fighting crime"),
+            self.importance_item("7b", "b. Spending tax dollars wisely"),
+            self.importance_item("7c", "c. Growing our economy"),
+        ]
+
+        tables, idx = build_battery_summary_tables("7", items, 9100)
+
+        self.assertEqual(idx, 9103)
+        self.assertEqual([t.table_id for t in tables], ["TQ7sum^9101", "TQ7sum^9102", "TQ7sum^9103"])
+        self.assertTrue(all(t.banner == RANKED_SUMMARY_BANNER for t in tables))
+        very, total, difference = tables
+        self.assertEqual(very.header, "Q7. Summary Table - Very Important")
+        self.assertEqual(
+            very.lines,
+            [
+                " TOTAL ANSWERING^TN^0",
+                " a. Fighting crime^Q7a (9-10)^NS",
+                " b. Spending tax dollars wisely^Q7b (9-10)^NS",
+                " c. Growing our economy^Q7c (9-10)^NS",
+            ],
+        )
+        self.assertEqual(total.header, "Q7. Summary Table - Total Important")
+        self.assertEqual(total.lines[1:], [
+            " a. Fighting crime^Q7a (6-10)^NS",
+            " b. Spending tax dollars wisely^Q7b (6-10)^NS",
+            " c. Growing our economy^Q7c (6-10)^NS",
+        ])
+        self.assertEqual(difference.header, "Q7. Summary Table - Very Important minus Total Not Important")
+        self.assertEqual(
+            difference.lines,
+            [
+                " TOTAL ANSWERING^TN^0",
+                " a. Fighting crime^Q7a (9-10)^HR,NS",
+                " b. Spending tax dollars wisely^Q7b (9-10)^HR,NS",
+                " c. Growing our economy^Q7c (9-10)^HR,NS",
+                " a. Fighting crime^Q7a (0-4)^HR,NS",
+                " b. Spending tax dollars wisely^Q7b (0-4)^HR,NS",
+                " c. Growing our economy^Q7c (0-4)^HR,NS",
+                " a. Fighting crime^CALC V1 - V4^NS",
+                " b. Spending tax dollars wisely^CALC V2 - V5^NS",
+                " c. Growing our economy^CALC V3 - V6^NS",
+            ],
+        )
+
+    def test_importance_0_10_keeps_the_question_title_when_it_is_not_a_list_of_issues(self) -> None:
+        q = self.importance_item("12", None, title="On a scale from 0 to 10, how important is the water bond to you?")
+        table = default_table(q, "TQ12^9030")
+        header = table.header
+
+        rule_importance_0_10(table, q)
+
+        self.assertEqual(table.header, header)
+        self.assertEqual(table.lines[1], " Very important^Q12 (9-10)^NS")
+
+    def test_importance_0_10_needs_codes_0_to_11_and_an_importance_question(self) -> None:
+        for q in (
+            self.importance_item("7a", "a. Crime", top=10),  # no (Don't know) code
+            self.importance_item("7a", "a. Crime", top=12),  # 12 codes: a favorability-style scale
+            self.importance_item("7a", "a. Crime", title="Use a scale from 0 to 10 to rate each issue"),
+        ):
+            with self.subTest(q=q.title, top=len(q.options) - 1):
+                table = default_table(q, "TQ7a^9012")
+                lines = list(table.lines)
+                rule_importance_0_10(table, q)
+                self.assertEqual(table.lines, lines)
+
+    def test_importance_0_10_does_not_overlap_the_other_0_10_rules(self) -> None:
+        # Questions other 0-10 rules own: the importance rule leaves them alone ...
+        others = {
+            "focus": self.focus_importance_item("14a", "a. [A] Lowering health care costs"),
+            "favorability": self.importance_item(
+                "5a", "a. Kate Gallego",
+                title="Using a scale from 0 to 10, where 10 is very favorable, how important and favorable is each?",
+            ),
+            "motivation": self.importance_item(
+                "3", None, title="How important is it to you to vote? Please rate your motivation to vote from 0 to 10.",
+            ),
+            "likelihood": self.importance_item(
+                "4", None, title="On a scale from 0 to 10, how likely are you to vote, and how important is it?",
+            ),
+        }
+        for name, q in others.items():
+            with self.subTest(owned_by=name):
+                self.assertFalse(is_importance_0_10_question(q))
+        # ... and the rules that own those leave an importance question alone.
+        q = self.importance_item("7a", "a. Fighting crime and making Phoenix a safe place to raise a family")
+        self.assertTrue(is_importance_0_10_question(q))
+        for rule in (rule_focus_importance_0_10, rule_favorability_0_10, rule_motivation_to_vote):
+            with self.subTest(rule=rule.__name__):
+                table = default_table(q, "TQ7a^9012")
+                before = (table.header, list(table.lines))
+                rule(table, q)
+                self.assertEqual((table.header, table.lines), before)
 
     def test_focus_importance_0_10_uses_grouped_rows_and_dont_know(self) -> None:
         q = self.focus_importance_item("14a", "a. [A] Lowering health care costs")
@@ -89,7 +227,7 @@ class WincrossTableCompileTests(unittest.TestCase):
         self.assertEqual(len(tables), 3)
         self.assertTrue(
             all(
-                table.banner == "OV,OD,OI2,O%,R%,BR,RV,S2,P0,SA,SP"
+                table.banner == "OV,OD,OI,O%,R%,BR,RV,S2,P0,SA,SP"
                 for table in tables
             )
         )
@@ -776,7 +914,7 @@ class WincrossTableCompileTests(unittest.TestCase):
         summary = next(t for t in tables if t.header == "Summary Table - Smiley Communication")
 
         self.assertTrue(summary.table_id.startswith("TQ15sum^"))
-        self.assertEqual(summary.banner, "OV,OI2,O%,BR,RV,S2,P0,SA,SP")
+        self.assertEqual(summary.banner, "OV,OI,O%,BR,RV,S2,P0,SA,SP")
         self.assertEqual(
             summary.lines,
             [
@@ -820,7 +958,7 @@ class WincrossTableCompileTests(unittest.TestCase):
         )
 
         self.assertTrue(summary.table_id.startswith("TQ19-Q22^"))
-        self.assertEqual(summary.banner, "OV,OI2,O%,BR,RV,S2,P0,SA,SP")
+        self.assertEqual(summary.banner, "OV,OI,O%,BR,RV,S2,P0,SA,SP")
         self.assertEqual(
             summary.lines,
             [
@@ -2209,7 +2347,7 @@ class WincrossTableCompileTests(unittest.TestCase):
         tables = build_tables([direction, mood], [])
         summary = next(table for table in tables if "Summary Table" in table.header)
 
-        self.assertEqual(summary.banner, "OV,OI2,O%,BR,RV,S2,P0,SA,SP")
+        self.assertEqual(summary.banner, "OV,OI,O%,BR,RV,S2,P0,SA,SP")
 
     def test_past_presidential_vote_adds_among_voters_block(self) -> None:
         q = Question(
@@ -2229,7 +2367,7 @@ class WincrossTableCompileTests(unittest.TestCase):
 
         rule_past_presidential_vote(table, q)
 
-        self.assertEqual(table.banner, "OV,OI2,O%,BR,RV,S2,P0,SA,SP")
+        self.assertEqual(table.banner, "OV,OI,O%,BR,RV,S2,P0,SA,SP")
         self.assertEqual(table.header, "Q107. 2024 Vote for President")
         self.assertEqual(
             table.lines,
@@ -2265,7 +2403,7 @@ class WincrossTableCompileTests(unittest.TestCase):
 
         rule_past_presidential_vote(table, q)
 
-        self.assertEqual(table.banner, "OV,OI2,O%,BR,RV,S2,P0,SA,SP")
+        self.assertEqual(table.banner, "OV,OI,O%,BR,RV,S2,P0,SA,SP")
         self.assertEqual(table.header, "Q39. 2024 Vote for President")
         self.assertEqual(
             table.lines,
