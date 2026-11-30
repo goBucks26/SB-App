@@ -37,6 +37,9 @@ PREFIXED_SURVEY_COL_RE = re.compile(r"^(?P<code>\d{4,})[_-].+$", re.IGNORECASE)
 NPA_SURVEYS_DIRNAME = "npa_surveys"
 MASTER_CATALOG_FILENAME = "timeseries_master.json"
 MERGE_RUNS_DIRNAME = "merge_runs"
+# timeseries_master.json and each output's <name>.catalog.json, in a subfolder of
+# Data\\Merge (older jobs have them loose there; the next merge moves them in).
+CATALOG_DIRNAME = "Catalog"
 # Columns never matched by name. Split-assignment (num_ab, s_ab) and question-order
 # (qordera, qorderb) columns are matched by exact name like any other column; only
 # the qNwa/qNwb follow-ups are kept out (see is_w_companion_col).
@@ -140,6 +143,8 @@ class TimeseriesContext:
     primary_code: str | None = None
     secondary_code: str | None = None
     secondary_timeseries_col: str | None = None
+    # The secondary had no timeseries column: the merge adds one (every earlier row is wave 1).
+    secondary_timeseries_added: bool = False
 
 
 def load_config(path: Path) -> dict:
@@ -1072,18 +1077,29 @@ def build_timeseries_context(
     options: MergeOptions,
     secondary_cols: list[str],
 ) -> TimeseriesContext:
+    """Trend (timeseries) merging: on when the secondary is a trend file (NPA####ts...),
+    or when it is an earlier survey's file with no timeseries column (the first merge
+    onto a benchmark such as NPA3778SB.csv). A secondary without a timeseries column
+    gets one: all its rows are wave 1, so this survey becomes wave 2."""
     primary_code = extract_survey_code(options.primary_path.stem)
     secondary_code = extract_survey_code(options.secondary_path.stem)
-    enabled = bool(primary_code and is_timeseries_stem(options.secondary_path.stem))
+    secondary_timeseries_col = find_column_case_insensitive(secondary_cols, "timeseries")
+    starts_trend = bool(
+        secondary_timeseries_col is None
+        and primary_code
+        and secondary_code
+        and int(secondary_code) < int(primary_code)
+    )
+    enabled = bool(primary_code and (is_timeseries_stem(options.secondary_path.stem) or starts_trend))
     if not enabled:
         return TimeseriesContext(enabled=False)
 
-    secondary_timeseries_col = find_column_case_insensitive(secondary_cols, "timeseries")
     return TimeseriesContext(
         enabled=True,
         primary_code=primary_code,
         secondary_code=secondary_code,
-        secondary_timeseries_col=secondary_timeseries_col,
+        secondary_timeseries_col=secondary_timeseries_col or "timeseries",
+        secondary_timeseries_added=secondary_timeseries_col is None,
     )
 
 
@@ -1096,6 +1112,8 @@ def apply_timeseries_primary_layer(
         return
 
     tcol = find_column_case_insensitive(list(primary_df.columns), "timeseries") or "timeseries"
+    if context.secondary_timeseries_added and context.secondary_timeseries_col not in secondary_df.columns:
+        secondary_df[context.secondary_timeseries_col] = "1"  # every earlier row is one wave
     next_code = 1
     if context.secondary_timeseries_col and context.secondary_timeseries_col in secondary_df.columns:
         next_code = next_timeseries_code(secondary_df[context.secondary_timeseries_col])
@@ -1363,6 +1381,46 @@ def _find_catalog_root(output_path: Path, primary_path: Path) -> Path:
     return output_path.parent
 
 
+# Mapping rows a merge works out for itself; a rerun or a reopened Table Merger leaves them to the merge.
+MERGE_DERIVED_METHODS = frozenset({"join", "timeseries_extra", "timeseries_system", "secondary_extra"})
+
+
+def latest_merge_run(folders: list[Path], secondary_name: str = "") -> dict[str, Any] | None:
+    """The newest merge record (merge_runs/merge_*.json) in the first of these folders
+    that has one, for this secondary file when its name is given."""
+    for folder in folders:
+        runs = sorted(
+            (folder / MERGE_RUNS_DIRNAME).glob("merge_*.json"),
+            key=lambda p: (p.stat().st_mtime_ns, p.name),
+            reverse=True,
+        )
+        for path in runs:
+            run = _load_json_object(path, {})
+            if not run.get("column_mappings"):
+                continue
+            if secondary_name and Path(str(run.get("secondary_path", ""))).name.casefold() != secondary_name.casefold():
+                continue
+            run.setdefault("run_id", path.stem)
+            return run
+    return None
+
+
+def previous_merge_mapping(run: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
+    """A merge record's column mapping, as the next merge should start from it:
+    the linked rows (not the ones the merge derives itself), reviewed manual rows
+    winning, and the blocked primary columns."""
+    pinned = {
+        str(item["primary_col"]): str(item["secondary_col"])
+        for item in run.get("column_mappings", [])
+        if item.get("linked", True) and item.get("method") not in MERGE_DERIVED_METHODS
+        and item.get("primary_col") and item.get("secondary_col")
+    }
+    for item in run.get("manual_mapping_input", []):
+        if item.get("primary_col") and item.get("secondary_col"):
+            pinned[str(item["primary_col"])] = str(item["secondary_col"])
+    return pinned, {str(col) for col in run.get("blocked_primary_columns", [])}
+
+
 def _load_json_object(path: Path, default: dict[str, Any]) -> dict[str, Any]:
     if not path.exists():
         return dict(default)
@@ -1371,6 +1429,25 @@ def _load_json_object(path: Path, default: dict[str, Any]) -> dict[str, Any]:
         return data if isinstance(data, dict) else dict(default)
     except Exception:
         return dict(default)
+
+
+def merge_catalog_paths(root: Path, output_path: Path) -> tuple[Path, Path]:
+    """Where a merge keeps timeseries_master.json (Catalog under the catalog root) and
+    the output's <name>.catalog.json (Catalog beside the output). For a job's merge
+    both are Data\\Merge\\Catalog."""
+    return (
+        root / CATALOG_DIRNAME / MASTER_CATALOG_FILENAME,
+        output_path.parent / CATALOG_DIRNAME / f"{output_path.stem}.catalog.json",
+    )
+
+
+def _move_loose_catalog(loose: Path, target: Path) -> None:
+    """An older job's catalog file, loose in the merge folder, moves into Catalog
+    so the merge keeps updating it (its history carries on)."""
+    if loose == target or not loose.is_file() or target.exists():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(loose), str(target))
 
 
 def _write_json_object(path: Path, payload: dict[str, Any]) -> None:
@@ -1452,7 +1529,9 @@ def _write_timeseries_catalog(
     secondary_rows_used: int,
 ) -> tuple[Path, Path, Path]:
     root = _find_catalog_root(output_path, options.primary_path)
-    master_path = root / MASTER_CATALOG_FILENAME
+    master_path, survey_catalog_path = merge_catalog_paths(root, output_path)
+    _move_loose_catalog(root / MASTER_CATALOG_FILENAME, master_path)
+    _move_loose_catalog(output_path.with_name(survey_catalog_path.name), survey_catalog_path)
     run_dir = root / MERGE_RUNS_DIRNAME
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1614,10 +1693,6 @@ def _write_timeseries_catalog(
     master["updated_at"] = now
     _write_json_object(master_path, master)
 
-    survey_catalog_path = output_path.with_suffix("")
-    survey_catalog_path = survey_catalog_path.with_name(
-        f"{survey_catalog_path.name}.catalog.json"
-    )
     survey_payload = {
         "version": 1,
         "updated_at": now,

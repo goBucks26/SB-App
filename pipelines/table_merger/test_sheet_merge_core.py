@@ -572,8 +572,10 @@ class SheetMergeCoreTests(unittest.TestCase):
             for column in ("num_ab", "s_ab", "qordera", "qorderb"):
                 self.assertIn(column, cols)
                 self.assertNotIn(f"3731_{column}", cols)
-            self.assertEqual(list(merged["qordera"]), ["M", "N", "U", "V"])
-            self.assertEqual(list(merged["num_ab"]), ["1", "2", "9", "8"])
+            # The trend file has no timeseries column, so its rows are wave 1 (first) and this survey's wave 2.
+            self.assertEqual(list(merged["qordera"]), ["U", "V", "M", "N"])
+            self.assertEqual(list(merged["num_ab"]), ["9", "8", "1", "2"])
+            self.assertEqual(list(merged["timeseries"]), ["1", "1", "2", "2"])
 
     def test_validate_options_blocks_mismatched_output_extension(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -930,6 +932,52 @@ class SheetMergeCoreTests(unittest.TestCase):
         self.assertEqual(merged.iloc[0]["3777_q2"], "X")
         self.assertEqual(merged.iloc[1]["3777_legacy"], "L2")
         self.assertEqual(merged.iloc[0]["legacy_flag"], "A")
+
+    def _merge_without_timeseries(self, primary_name: str, secondary_name: str, **extra) -> pd.DataFrame:
+        """Merge two files that have no timeseries column; returns the merged rows."""
+        out_dir = self._tmpdir()
+        primary_path = out_dir / primary_name
+        secondary_path = out_dir / secondary_name
+        pd.DataFrame({"survnum": ["1", "2"], "q1": ["A", "B"]}).to_csv(primary_path, index=False)
+        pd.DataFrame({"survnum": ["1", "3", "4"], "q1": ["C", "D", "E"]}).to_csv(secondary_path, index=False)
+        options = MergeOptions(
+            primary_path=primary_path,
+            secondary_path=secondary_path,
+            primary_join="survnum",
+            secondary_join="survnum",
+            conflict_policy="skip",
+            output_mode="new_file",
+            report_enabled=False,
+            archive_secondary=False,
+            **extra,
+        )
+        result = run_merge(options)
+        self.assertEqual(pd.read_csv(secondary_path, dtype=str).columns.tolist(), ["survnum", "q1"])  # input untouched
+        merged = pd.read_csv(result.output_path, dtype=str)
+        merged.attrs["output_name"] = result.output_path.name
+        return merged
+
+    def test_first_merge_onto_a_benchmark_without_timeseries_numbers_both_waves(self) -> None:
+        """NPA3889 onto the NPA3778SB benchmark, neither with a timeseries column."""
+        merged = self._merge_without_timeseries("NPA3889.csv", "NPA3778SB.csv")
+
+        self.assertEqual(merged.attrs["output_name"], "NPA3889ts.csv")
+        self.assertEqual(merged["timeseries"].tolist(), ["1", "1", "1", "2", "2"])  # benchmark first, then this wave
+        self.assertEqual(merged["q1"].tolist(), ["C", "D", "E", "A", "B"])
+        self.assertEqual(merged["survnum"].tolist(), ["1", "3", "4", "1", "2"])  # survnum 1 in both waves: kept
+
+    def test_trend_file_without_timeseries_becomes_wave_one(self) -> None:
+        for row_order in ("secondary_first", "primary_first"):
+            with self.subTest(row_order=row_order):
+                merged = self._merge_without_timeseries("NPA3889.csv", "NPA3880ts.csv", row_order=row_order)
+                self.assertEqual(merged["timeseries"].tolist(), ["1", "1", "1", "2", "2"])
+                self.assertEqual(merged["q1"].tolist(), ["C", "D", "E", "A", "B"])
+
+    def test_same_survey_files_without_timeseries_are_not_a_trend(self) -> None:
+        merged = self._merge_without_timeseries("NPA3889.csv", "NPA3889 Day 1.csv")
+
+        self.assertNotIn("timeseries", merged.columns)
+        self.assertTrue(merged.attrs["output_name"].startswith("NPA3889_merged_"))
 
     def test_sb_secondary_file_is_treated_like_regular_non_ts_data(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1396,7 +1444,9 @@ class SheetMergeCoreTests(unittest.TestCase):
             self.assertTrue(result.catalog_master_path.exists())
             self.assertTrue(result.catalog_survey_path.exists())
             self.assertTrue(result.catalog_run_path.exists())
-            self.assertEqual(result.catalog_master_path, root / "timeseries_master.json")
+            self.assertEqual(result.catalog_master_path, root / "Catalog" / "timeseries_master.json")
+            # The output's own catalog sits in Catalog beside the output.
+            self.assertEqual(result.catalog_survey_path.parent, result.output_path.parent / "Catalog")
 
             master = json.loads(result.catalog_master_path.read_text(encoding="utf-8"))
             self.assertIn("runs", master)
@@ -1420,6 +1470,37 @@ class SheetMergeCoreTests(unittest.TestCase):
             self.assertEqual(run_json["secondary_code"], "4999")
             self.assertGreaterEqual(run_json["linked_count"], 1)
             self.assertEqual(run_json["manual_link_count"], 2)
+
+    def test_merge_moves_an_older_jobs_loose_catalog_files_into_catalog(self) -> None:
+        merge = self._tmpdir() / "Data" / "Merge"
+        merge.mkdir(parents=True)
+        primary_path = merge / "NPA3889.csv"
+        secondary_path = merge / "NPA3880ts.csv"
+        pd.DataFrame({"survnum": ["1"], "q1": ["A"]}).to_csv(primary_path, index=False)
+        pd.DataFrame({"survnum": ["2"], "timeseries": ["1"], "q1": ["B"]}).to_csv(secondary_path, index=False)
+        earlier_run = {"version": 1, "updated_at": "", "runs": [{"run_id": "merge_earlier"}], "surveys": {}}
+        (merge / "timeseries_master.json").write_text(json.dumps(earlier_run), encoding="utf-8")
+        (merge / "NPA3889ts.catalog.json").write_text("{}", encoding="utf-8")
+
+        result = run_merge(MergeOptions(
+            primary_path=primary_path,
+            secondary_path=secondary_path,
+            primary_join="survnum",
+            secondary_join="survnum",
+            output_mode="new_file",
+            report_enabled=False,
+            archive_secondary=False,
+        ))
+
+        catalog = merge / "Catalog"
+        self.assertEqual(result.catalog_master_path, catalog / "timeseries_master.json")
+        self.assertEqual(result.catalog_survey_path, catalog / "NPA3889ts.catalog.json")
+        self.assertFalse((merge / "timeseries_master.json").exists())  # moved, not copied
+        self.assertFalse((merge / "NPA3889ts.catalog.json").exists())
+        master = json.loads(result.catalog_master_path.read_text(encoding="utf-8"))
+        self.assertEqual([run["run_id"] for run in master["runs"]][0], "merge_earlier")  # history kept
+        self.assertEqual(len(master["runs"]), 2)
+        self.assertTrue((merge / "merge_runs").is_dir())  # run records stay where they were
 
 
 if __name__ == "__main__":

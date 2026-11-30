@@ -2,7 +2,7 @@
 
 This app merges rows from a **secondary** survey sheet into a **primary** survey sheet using a join key and column mapping.
 The primary file remains the schema authority: output columns follow the
-primary/current file first. In Advanced settings, **Row order** controls whether
+primary/current file first. On the **Settings** tab, **Row order** controls whether
 primary rows or secondary rows appear first.
 
 ## 1. Launch
@@ -21,13 +21,19 @@ Launcher behavior:
 
 ## 2. Basic Workflow
 
-1. Set **Primary** file (CSV/XLSX).
-2. Set **Secondary** file (CSV/XLSX).
+The window has two tabs. **Run Merge** holds the files, the column mapping
+table and the merge buttons (Run Merge, Open Output Folder);
+**Settings** holds the sheets and join keys, question matching (survey JSON
+files, similarity threshold and policy), the other merge options and **Save
+Defaults**.
+
+1. On **Run Merge**, set the **Primary** file (CSV/XLSX).
+2. Set the **Secondary** file (CSV/XLSX).
 3. Click **Refresh Sheets/Columns**.
-4. Select:
+4. Check on **Settings** (usually already right):
    - **Primary sheet** / **Secondary sheet** (for XLSX)
    - **Primary join** / **Secondary join** (usually `survnum` or `respondent_id`)
-5. Click **Auto Fill**.
+5. Back on **Run Merge**, click **Auto Fill**.
 6. Optional: adjust mapping rows manually.
 7. Click **Run Merge**.
 
@@ -35,7 +41,20 @@ When a base question such as `q14` is mapped to `q7`, matching `q14a` and
 `q14b` columns automatically follow to `q7a` and `q7b`. A companion row that
 you map manually or clear remains under your control.
 
-The mapping table is authoritative when you run Preflight or Merge. Any row
+Every merge saves its mapping (`merge_runs\merge_*.json` beside the output).
+When the window opens on a job that has merged the same secondary file before,
+the mapping table starts from that merge's mapping: its reviewed rows and
+blocked columns, with new columns left to Auto Fill's suggestions. There is no
+mapping file to save or load by hand.
+
+**Run Merge** checks the merge first, without writing anything. When all is
+well it goes straight on. When there are duplicate respondent IDs, primary
+columns left unmapped (blank for the earlier wave's rows) or secondary columns
+left unused (added as extra columns), it lists them and asks before merging.
+Columns already scoped to an earlier survey (`3778_q1`) and `timeseries` are
+expected and not listed.
+
+The mapping table is authoritative when you run the merge. Any row
 left blank stays unmapped; its secondary column is preserved separately using
 the secondary survey prefix instead of filling the blank primary column.
 
@@ -49,7 +68,8 @@ For question-aware mapping and JSON previews, set:
 Then:
 
 - Use **Auto Fill** for semantic mapping
-- Use **Preview Selected JSON** or **Preview All JSON**
+- Use **Preview JSON** to read every mapped question's wording side by side; with
+  a row selected, the window opens scrolled to that question (highlighted)
 
 For battery questions, semantic matching is item-focused. A shared lead-in and
 response scale can support a match, but cannot make different battery
@@ -94,7 +114,13 @@ If JSON files are not set, Auto Fill still works in non-semantic mode.
 - **Row order**: defaults to `secondary_first`, so older secondary rows appear
   above the current primary delivery. Select `primary_first` when needed.
 
-You can change these in Basic/Advanced settings before running.
+You can change these on the **Settings** tab before running.
+
+- **TIMESERIES**: a trend merge numbers each wave in a `timeseries` column. When
+  the secondary has none (a trend file without it, or the first merge onto an
+  earlier survey's benchmark such as `NPA3778SB.csv`), all its rows become wave
+  1 and this survey wave 2. Two files of the same survey are not a trend merge
+  and get no `timeseries` column.
 
 ### Combined Demographics carry-over
 

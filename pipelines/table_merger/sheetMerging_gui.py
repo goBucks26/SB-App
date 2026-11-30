@@ -23,14 +23,16 @@ from sheet_merge_core import (
     DEFAULT_CONFIG,
     DEFAULT_ROW_ORDER,
     MergeOptions,
+    latest_merge_run,
     merge_folder_defaults,
+    previous_merge_mapping,
+    questionnaire_survey_code,
     apply_ab_dependent_mapping,
     apply_oth1_dependent_mapping,
     apply_w_dependent_mapping,
     analyze_merge,
     build_mapping,
     expand_path,
-    generate_sample_files,
     list_sheets,
     load_config,
     parse_mapping_text_with_blocks,
@@ -166,6 +168,69 @@ def merge_records_folder(project_root: Path | None, output_path: Path | None, te
     return output_path.parent if output_path is not None else None
 
 
+def test_table_gen_json(test_dir: Path | None, survey_id: str) -> Path | None:
+    """The newest questionnaire file for this survey that a test Table Gen run wrote
+    (PlatformTest\\Job\\Table Gen or its Extra Outputs subfolder), else None."""
+    code = re.sub(r"\D", "", survey_id or "")
+    if test_dir is None or not code:
+        return None
+    table_gen = test_dir / "Job" / "Table Gen"
+    files = [p for folder in (table_gen, table_gen / "Extra Outputs") if folder.is_dir()
+             for p in folder.glob("*JSON.json") if p.is_file()]
+    mine = [p for p in files if questionnaire_survey_code(p) == code]
+    return max(mine, key=lambda p: p.stat().st_mtime_ns) if mine else None
+
+
+def preview_block_line(lines: list[str], primary_col: str) -> int | None:
+    """The 1-based line where this primary column's block starts in the JSON
+    mapping preview ("7. q4 -> q3"), or None when it has no block."""
+    if not primary_col:
+        return None
+    pattern = re.compile(rf"^\d+\. {re.escape(primary_col)} -> ")
+    return next((number for number, line in enumerate(lines, start=1) if pattern.match(line)), None)
+
+
+MERGE_CHECK_LIST_LIMIT = 20
+
+
+def merge_check_issues(analysis, primary_join: str = "") -> list[str]:
+    """What the check before a merge stops for: duplicate respondent IDs, primary
+    columns left unmapped (blank for the earlier wave's rows) and secondary columns
+    left unused (added as extra columns). Columns already scoped to an earlier
+    survey (3778_q1) and the timeseries column are expected and not listed."""
+
+    def names(columns: list[str]) -> str:
+        shown = ", ".join(columns[:MERGE_CHECK_LIST_LIMIT])
+        more = len(columns) - MERGE_CHECK_LIST_LIMIT
+        return shown + (f" and {more} more" if more > 0 else "")
+
+    def expected(column: str) -> bool:
+        stripped = column.strip()
+        return (
+            stripped.casefold() in {"timeseries", primary_join.strip().casefold(), analysis.primary_join.casefold(),
+                                    analysis.secondary_join.casefold()}
+            or re.match(r"^\d{4,}[_-]", stripped) is not None
+        )
+
+    issues: list[str] = []
+    if analysis.primary_duplicate_rows or analysis.secondary_duplicate_rows:
+        issues.append(
+            f"Duplicate respondent IDs: {analysis.primary_duplicate_rows} row(s) in the primary file, "
+            f"{analysis.secondary_duplicate_rows} in the secondary."
+        )
+    unmapped = [c for c in analysis.unmapped_primary_columns if not expected(c)]
+    if unmapped:
+        issues.append(
+            f"{len(unmapped)} primary column(s) not mapped (blank for the earlier wave's rows): {names(unmapped)}"
+        )
+    unused = [c for c in analysis.unused_secondary_columns if not expected(c)]
+    if unused:
+        issues.append(
+            f"{len(unused)} secondary column(s) not mapped (added as extra columns): {names(unused)}"
+        )
+    return issues
+
+
 def _record_folders(base: Path | None) -> dict[str, Path]:
     return {"report_dir": base / "compilingReports", "archive_dir": base / "surveyInput"} if base is not None else {}
 
@@ -250,24 +315,42 @@ class SheetMergeGUI:
             self.log(f"Crash log (faulthandler): {self._faulthandler_log_path}")
         self._prefill_from_merge_folder()
         self._apply_test_run()
+        self._use_test_table_gen_json()
         self.refresh_inputs()
+        self._restore_last_merge_mapping()
         self._sync_output_state()
 
     def _apply_test_run(self) -> None:
         """Test run from the launcher: write the merge (and the archived copy of
-        the earlier wave) to the test folder, never over the primary file."""
-        target = launch_paths.output_dir()
-        if not launch_paths.is_test_run() or target is None:
+        the earlier wave) to the same place inside PlatformTest, never over the
+        primary file."""
+        if not launch_paths.is_test_run() or launch_paths.output_dir() is None:
             return
         current = self.output_path_var.get().strip()
         name = Path(current).name if current else ""
         if not name:
             code = re.sub(r"\D", "", os.environ.get("SURVEY_PLATFORM_SURVEY_ID", "")) or "merge"
             name = f"NPA{code}ts.csv"
+        target = launch_paths.test_folder(Path(current).parent) if current else launch_paths.output_dir()
         self.output_path_var.set(str(target / name))
         if self.output_mode_var.get() == "overwrite":
             self.output_mode_var.set("new_file")
         self.log(f"Test run: output goes to {target / name}; the primary file is not overwritten.")
+
+    def _use_test_table_gen_json(self) -> None:
+        """Test run: this wave's questionnaire file from the test Table Gen run
+        (PlatformTest\\Job\\Table Gen), when there is one."""
+        found = test_table_gen_json(launch_paths.test_dir(), os.environ.get("SURVEY_PLATFORM_SURVEY_ID", ""))
+        if found is not None and Path(self.primary_survey_json_var.get().strip() or ".") != found:
+            self.primary_survey_json_var.set(str(found))
+            self.log(f"Test run: this wave's questionnaire is the test Table Gen output {found.name}.")
+
+    def _merge_records_folder(self, output_path: Path, primary_path: Path) -> Path | None:
+        """Data\\Merge (or beside the output) for the report and archived copy;
+        in a test run, the same place inside PlatformTest."""
+        written = output_path if self.output_mode_var.get() != "overwrite" else primary_path
+        folder = merge_records_folder(self.launch_project_root, written, None)
+        return launch_paths.test_folder(folder) if folder is not None else None
 
     def _prefill_from_merge_folder(self) -> None:
         """Opened from the launcher: fill empty paths from the project's Data\\Merge folder."""
@@ -314,26 +397,17 @@ class SheetMergeGUI:
         notebook = ttk.Notebook(outer)
         notebook.pack(fill=tk.BOTH, expand=True)
 
-        basic = ttk.Frame(notebook, padding=8)
-        adv = ttk.Frame(notebook, padding=8)
-        notebook.add(basic, text="Basic")
-        notebook.add(adv, text="Advanced")
-        self._build_basic_tab(basic)
-        self._build_advanced_tab(adv)
+        run_tab = ttk.Frame(notebook, padding=8)
+        settings_tab = ttk.Frame(notebook, padding=8)
+        notebook.add(run_tab, text="Run Merge")
+        notebook.add(settings_tab, text="Settings")
+        self._build_run_tab(run_tab)
+        self._build_settings_tab(settings_tab)
 
-        actions = ttk.Frame(outer)
-        actions.pack(fill=tk.X, pady=(6, 4))
-        ttk.Button(actions, text="Preflight Summary", command=self.show_preflight).pack(
-            side=tk.LEFT, padx=4
-        )
-        ttk.Button(actions, text="Run Merge", command=self.run_merge_click, style="Accent.TButton").pack(side=tk.LEFT, padx=4)
-        ttk.Button(actions, text="Open Output Folder", command=self.open_output_folder).pack(side=tk.LEFT, padx=4)
-        ttk.Button(actions, text="Generate Test Data", command=self.generate_test_data_click).pack(
-            side=tk.LEFT, padx=4
-        )
-        ttk.Button(actions, text="Save Defaults", command=self.save_defaults).pack(side=tk.LEFT, padx=4)
-        ttk.Button(actions, text="Clear Log", command=self.clear_log).pack(side=tk.LEFT, padx=4)
-        ttk.Label(actions, textvariable=self.backend_status_var).pack(side=tk.RIGHT, padx=6)
+        defaults = ttk.Frame(settings_tab)
+        defaults.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(defaults, text="Save Defaults", command=self.save_defaults).pack(side=tk.LEFT, padx=4)
+        ttk.Label(defaults, text="Keeps these settings (and the file paths) for next time.").pack(side=tk.LEFT, padx=6)
 
         history_frame = ttk.LabelFrame(outer, text="Run History")
         history_frame.pack(fill=tk.X, pady=(4, 2))
@@ -358,7 +432,8 @@ class SheetMergeGUI:
         self.log_text = tk.Text(log_frame, height=10, wrap=tk.WORD, state=tk.DISABLED)
         self.log_text.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
 
-    def _build_basic_tab(self, tab: ttk.Frame) -> None:
+    def _build_run_tab(self, tab: ttk.Frame) -> None:
+        """Run Merge: the files and the column mapping table, everything a normal merge needs."""
         files = ttk.LabelFrame(tab, text="Files")
         files.pack(fill=tk.X, pady=4)
         self._build_file_row(files, 0, "Primary", self.primary_path_var, lambda: self._browse_file(self.primary_path_var))
@@ -373,65 +448,6 @@ class SheetMergeGUI:
         ttk.Button(files, text="Refresh Sheets/Columns", command=self.refresh_inputs).grid(
             row=3, column=0, padx=6, pady=6, sticky="w"
         )
-
-        joins = ttk.LabelFrame(tab, text="Sheets And Join Keys")
-        joins.pack(fill=tk.X, pady=4)
-        self.primary_sheet_combo = self._combo_row(joins, 0, "Primary sheet", self.primary_sheet_var)
-        self.secondary_sheet_combo = self._combo_row(joins, 1, "Secondary sheet", self.secondary_sheet_var)
-        self.primary_join_combo = self._combo_row(joins, 2, "Primary join column", self.primary_join_var)
-        self.secondary_join_combo = self._combo_row(joins, 3, "Secondary join column", self.secondary_join_var)
-        self.primary_join_combo.bind("<<ComboboxSelected>>", lambda _e: self._refresh_mapping_table())
-        self.secondary_join_combo.bind("<<ComboboxSelected>>", lambda _e: self._refresh_mapping_table())
-
-    def _build_advanced_tab(self, tab: ttk.Frame) -> None:
-        opts = ttk.LabelFrame(tab, text="Advanced Options")
-        opts.pack(fill=tk.X, pady=4)
-        self._combo_row(opts, 0, "Mapping mode", self.mapping_mode_var, ["auto", "manual_only"])
-        self._entry_row(opts, 1, "Fuzzy threshold (0-100)", self.threshold_var)
-        self._entry_row(opts, 2, "Top N suggestions", self.top_n_var)
-        output_mode_combo = self._combo_row(opts, 3, "Output mode", self.output_mode_var, ["new_file", "overwrite"])
-        output_mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._sync_output_state())
-        self._combo_row(opts, 4, "Row order", self.row_order_var, ["primary_first", "secondary_first"])
-        self._combo_row(opts, 5, "XLSX write mode", self.xlsx_write_mode_var, ["preserve_sheets", "replace_workbook"])
-
-        flags = ttk.Frame(opts)
-        flags.grid(row=6, column=0, columnspan=2, sticky="w", padx=6, pady=4)
-        ttk.Checkbutton(flags, text="Write report", variable=self.report_enabled_var).pack(side=tk.LEFT, padx=6)
-        ttk.Checkbutton(flags, text="Archive secondary input", variable=self.archive_secondary_var).pack(side=tk.LEFT, padx=6)
-
-        semantic = ttk.LabelFrame(tab, text="Survey JSON Semantic Matching (Unified Backend)")
-        semantic.pack(fill=tk.X, pady=4)
-        self._build_file_row(
-            semantic,
-            0,
-            "Primary survey JSON (optional)",
-            self.primary_survey_json_var,
-            lambda: self._browse_json(self.primary_survey_json_var),
-        )
-        self._build_file_row(
-            semantic,
-            1,
-            "Secondary survey JSON (optional)",
-            self.secondary_survey_json_var,
-            lambda: self._browse_json(self.secondary_survey_json_var),
-        )
-        self._entry_row(
-            semantic,
-            2,
-            "Question similarity threshold (0-100)",
-            self.question_similarity_threshold_var,
-        )
-        self._combo_row(
-            semantic,
-            3,
-            "Question similarity policy",
-            self.question_similarity_policy_var,
-            ["warn", "drop", "abort"],
-        )
-        ttk.Label(
-            semantic,
-            text="Set both JSON files to enable semantic checks during unified merge/preflight.",
-        ).grid(row=4, column=0, columnspan=3, sticky="w", padx=6, pady=(2, 6))
 
         map_frame = ttk.LabelFrame(tab, text="Column Mapping Table")
         map_frame.pack(fill=tk.BOTH, expand=True, pady=4)
@@ -469,17 +485,75 @@ class SheetMergeGUI:
         ttk.Button(ctrl, text="Set Selected", command=self.set_selected_mapping).pack(side=tk.LEFT, padx=4)
         ttk.Button(ctrl, text="Clear Selected", command=self.clear_selected_mapping).pack(side=tk.LEFT, padx=4)
         ttk.Button(ctrl, text="Auto Fill", command=self.auto_fill_mapping).pack(side=tk.LEFT, padx=4)
-        ttk.Button(ctrl, text="Preview Selected JSON", command=self.preview_selected_mapping_json).pack(
+        ttk.Button(ctrl, text="Preview JSON", command=self.preview_mapping_json).pack(
             side=tk.LEFT, padx=4
         )
-        ttk.Button(ctrl, text="Preview All JSON", command=self.preview_mapping_json).pack(
-            side=tk.LEFT, padx=4
+        # The merge's own buttons, on the same row at the right (Run Merge last); the
+        # backend each run used is in Run History.
+        ttk.Button(ctrl, text="Run Merge", command=self.run_merge_click, style="Accent.TButton").pack(
+            side=tk.RIGHT, padx=(4, 0)
         )
-        ttk.Button(ctrl, text="Clear Non-Join", command=self.clear_non_join_mapping).pack(side=tk.LEFT, padx=4)
-        ttk.Button(ctrl, text="Copy As Text", command=self.copy_mapping_text).pack(side=tk.LEFT, padx=4)
-        ttk.Button(ctrl, text="Load Clipboard", command=self.load_mapping_from_clipboard).pack(side=tk.LEFT, padx=4)
-        ttk.Button(ctrl, text="Save Map File", command=self.save_mapping_file).pack(side=tk.LEFT, padx=4)
-        ttk.Button(ctrl, text="Load Map File", command=self.load_mapping_file).pack(side=tk.LEFT, padx=4)
+        ttk.Button(ctrl, text="Open Output Folder", command=self.open_output_folder).pack(side=tk.RIGHT, padx=4)
+
+    def _build_settings_tab(self, tab: ttk.Frame) -> None:
+        """Settings: sheets and join keys, question matching, and the other merge options."""
+        joins = ttk.LabelFrame(tab, text="Sheets And Join Keys")
+        joins.pack(fill=tk.X, pady=4)
+        self.primary_sheet_combo = self._combo_row(joins, 0, "Primary sheet", self.primary_sheet_var)
+        self.secondary_sheet_combo = self._combo_row(joins, 1, "Secondary sheet", self.secondary_sheet_var)
+        self.primary_join_combo = self._combo_row(joins, 2, "Primary join column", self.primary_join_var)
+        self.secondary_join_combo = self._combo_row(joins, 3, "Secondary join column", self.secondary_join_var)
+        self.primary_join_combo.bind("<<ComboboxSelected>>", lambda _e: self._refresh_mapping_table())
+        self.secondary_join_combo.bind("<<ComboboxSelected>>", lambda _e: self._refresh_mapping_table())
+
+        semantic = ttk.LabelFrame(tab, text="Question Matching (Survey JSON)")
+        semantic.pack(fill=tk.X, pady=4)
+        self._build_file_row(
+            semantic,
+            0,
+            "Primary survey JSON (optional)",
+            self.primary_survey_json_var,
+            lambda: self._browse_json(self.primary_survey_json_var),
+        )
+        self._build_file_row(
+            semantic,
+            1,
+            "Secondary survey JSON (optional)",
+            self.secondary_survey_json_var,
+            lambda: self._browse_json(self.secondary_survey_json_var),
+        )
+        self._entry_row(
+            semantic,
+            2,
+            "Question similarity threshold (0-100)",
+            self.question_similarity_threshold_var,
+        )
+        self._combo_row(
+            semantic,
+            3,
+            "Question similarity policy",
+            self.question_similarity_policy_var,
+            ["warn", "drop", "abort"],
+        )
+        ttk.Label(
+            semantic,
+            text="Set both JSON files to check question wording during the merge and preflight.",
+        ).grid(row=4, column=0, columnspan=3, sticky="w", padx=6, pady=(2, 6))
+
+        opts = ttk.LabelFrame(tab, text="Advanced Options")
+        opts.pack(fill=tk.X, pady=4)
+        self._combo_row(opts, 0, "Mapping mode", self.mapping_mode_var, ["auto", "manual_only"])
+        self._entry_row(opts, 1, "Fuzzy threshold (0-100)", self.threshold_var)
+        self._entry_row(opts, 2, "Top N suggestions", self.top_n_var)
+        output_mode_combo = self._combo_row(opts, 3, "Output mode", self.output_mode_var, ["new_file", "overwrite"])
+        output_mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._sync_output_state())
+        self._combo_row(opts, 4, "Row order", self.row_order_var, ["primary_first", "secondary_first"])
+        self._combo_row(opts, 5, "XLSX write mode", self.xlsx_write_mode_var, ["preserve_sheets", "replace_workbook"])
+
+        flags = ttk.Frame(opts)
+        flags.grid(row=6, column=0, columnspan=2, sticky="w", padx=6, pady=4)
+        ttk.Checkbutton(flags, text="Write report", variable=self.report_enabled_var).pack(side=tk.LEFT, padx=6)
+        ttk.Checkbutton(flags, text="Archive secondary input", variable=self.archive_secondary_var).pack(side=tk.LEFT, padx=6)
 
     def _build_file_row(self, parent, row, label, var, browse_cmd):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=6, pady=4)
@@ -505,6 +579,9 @@ class SheetMergeGUI:
         ttk.Entry(parent, textvariable=var, width=12).grid(row=row, column=1, sticky="w", padx=6, pady=3)
 
     def _sync_output_state(self) -> None:
+        if launch_paths.is_test_run() and self.output_mode_var.get() == "overwrite":
+            self.output_mode_var.set("new_file")  # a test run never changes the live primary file
+            self.log("Test run: overwrite is off; the merge is written to PlatformTest.")
         overwrite = self.output_mode_var.get() == "overwrite"
         state = "disabled" if overwrite else "normal"
         if self.output_entry is not None:
@@ -847,13 +924,6 @@ class SheetMergeGUI:
             f"{exc_value}\n\nDetails logged to:\n{log_path}",
         )
 
-    def clear_log(self) -> None:
-        if self.log_text is None:
-            return
-        self.log_text.configure(state=tk.NORMAL)
-        self.log_text.delete("1.0", tk.END)
-        self.log_text.configure(state=tk.DISABLED)
-
     def _set_backend_status(self, status: str) -> None:
         self.backend_status_var.set(f"Backend: {status}")
 
@@ -1072,20 +1142,6 @@ class SheetMergeGUI:
             messagebox.showwarning("Mapping", "Join row cannot be cleared.")
             return
         self.mapping_tree.item(item_id, values=(pcol, "", "blocked"))
-
-    def clear_non_join_mapping(self) -> None:
-        if self.mapping_tree is None:
-            return
-        join_primary = self.primary_join_var.get()
-        join_secondary = self.secondary_join_var.get()
-        for row_id in self.mapping_tree.get_children(""):
-            p, s, _m = self.mapping_tree.item(row_id, "values")
-            p = str(p)
-            s = str(s)
-            if p == join_primary and s == join_secondary:
-                self.mapping_tree.item(row_id, values=(p, s, "join"))
-            else:
-                self.mapping_tree.item(row_id, values=(p, "", "blocked"))
 
     def auto_fill_mapping(self) -> None:
         try:
@@ -1637,10 +1693,9 @@ class SheetMergeGUI:
         listed = ", ".join(f"NPA{code}" for code in missing)
         return [f"Referenced prefixed surveys missing from repository metadata: {listed}"]
 
-    def preview_selected_mapping_json(self) -> None:
-        self.preview_mapping_json(selected_only=True)
-
-    def preview_mapping_json(self, selected_only: bool = False) -> None:
+    def preview_mapping_json(self) -> None:
+        """Every mapped question's wording, primary beside secondary; the selected
+        row's question (when it is one) is scrolled to the top of the window."""
         try:
             semantic = self._collect_semantic_settings()
         except Exception as exc:
@@ -1657,50 +1712,18 @@ class SheetMergeGUI:
         join_primary = self.primary_join_var.get().strip()
         join_secondary = self.secondary_join_var.get().strip()
         question_pairs: list[tuple[str, str, str, str]] = []
-        if selected_only:
-            _item_id, selected_primary, selected_secondary, _method = self._selected_row()
-            if not selected_primary:
-                messagebox.showwarning(
-                    "Preview JSON",
-                    "Select one mapped row first, then click Preview Selected JSON.",
-                )
-                return
-            selected_secondary = mapping.get(selected_primary, selected_secondary).strip()
-            if not selected_secondary:
-                messagebox.showinfo(
-                    "Preview JSON",
-                    f"Selected row '{selected_primary}' is not mapped.",
-                )
-                return
-            if selected_primary == join_primary and selected_secondary == join_secondary:
-                messagebox.showinfo(
-                    "Preview JSON",
-                    "Selected row is the join mapping, not a question mapping.",
-                )
-                return
-            primary_qid = self._question_qid_from_col(selected_primary)
-            secondary_qid = self._question_qid_from_col(selected_secondary)
+        for primary_col in self.primary_cols:
+            secondary_col = mapping.get(primary_col, "").strip()
+            if not secondary_col:
+                continue
+            if primary_col == join_primary and secondary_col == join_secondary:
+                continue
+            primary_qid = self._question_qid_from_col(primary_col)
+            secondary_qid = self._question_qid_from_col(secondary_col)
             if not primary_qid or not secondary_qid:
-                messagebox.showinfo(
-                    "Preview JSON",
-                    "Selected row is not a question-to-question mapping.",
-                )
-                return
-            question_pairs.append(
-                (selected_primary, selected_secondary, primary_qid, secondary_qid)
-            )
-        else:
-            for primary_col in self.primary_cols:
-                secondary_col = mapping.get(primary_col, "").strip()
-                if not secondary_col:
-                    continue
-                if primary_col == join_primary and secondary_col == join_secondary:
-                    continue
-                primary_qid = self._question_qid_from_col(primary_col)
-                secondary_qid = self._question_qid_from_col(secondary_col)
-                if not primary_qid or not secondary_qid:
-                    continue
-                question_pairs.append((primary_col, secondary_col, primary_qid, secondary_qid))
+                continue
+            question_pairs.append((primary_col, secondary_col, primary_qid, secondary_qid))
+        selected_primary = str(self._selected_row()[1] or "").strip()  # "" when no row is selected
 
         if not question_pairs:
             messagebox.showinfo(
@@ -1744,7 +1767,7 @@ class SheetMergeGUI:
             primary_label = self._survey_label_from_path(primary_json)
             secondary_default_label = self._survey_label_from_path(secondary_json)
 
-            preview_title = "JSON Mapping Preview (Selected)" if selected_only else "JSON Mapping Preview"
+            preview_title = "JSON Mapping Preview"
             lines: list[str] = [
                 "JSON Mapping Preview",
                 f"Mapped question columns: {len(question_pairs)}",
@@ -1809,7 +1832,14 @@ class SheetMergeGUI:
             text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
             scroll.pack(side=tk.RIGHT, fill=tk.Y)
             text.insert("1.0", preview_text)
+            anchor = preview_block_line(lines, selected_primary)
+            if anchor is not None:
+                text.tag_configure("selected_question", background=brand.TINT, font=(brand.FONT, 9, "bold"))
+                text.tag_add("selected_question", f"{anchor}.0", f"{anchor}.end")
             text.configure(state=tk.DISABLED)
+            if anchor is not None:
+                popup.update_idletasks()  # lay the text out first, so the scroll lands on the line
+                text.yview(f"{anchor}.0")
 
             actions = ttk.Frame(popup, padding=(8, 0, 8, 8))
             actions.pack(fill=tk.X)
@@ -1823,9 +1853,9 @@ class SheetMergeGUI:
                 side=tk.LEFT, padx=(0, 6)
             )
             ttk.Button(actions, text="Close", command=popup.destroy).pack(side=tk.RIGHT)
-            mode_label = "selected row" if selected_only else "all rows"
             self.log(
-                f"Opened JSON mapping preview ({len(question_pairs)} question mapping row(s), {mode_label})."
+                f"Opened JSON mapping preview ({len(question_pairs)} question mapping row(s)"
+                + (f", at {selected_primary}" if anchor is not None else "") + ")."
             )
         except Exception as exc:
             messagebox.showerror("Preview JSON", f"Could not build preview: {exc}")
@@ -1899,34 +1929,22 @@ class SheetMergeGUI:
                 f"Tried roots: {tried}. First error: {first_exc}"
             ) from first_exc
 
-    def _mapping_text_lines(self) -> list[str]:
-        mapping = self._table_mapping()
-        blocked = self._blocked_primary_columns()
-        lines: list[str] = []
-        for p in self.primary_cols:
-            if p in mapping:
-                lines.append(f"{p}={mapping[p]}")
-            elif p in blocked:
-                lines.append(f"{p}=")
-        return lines
-
-    def copy_mapping_text(self) -> None:
-        lines = self._mapping_text_lines()
-        text = "\n".join(lines)
-        self.root.clipboard_clear()
-        self.root.clipboard_append(text)
-        self.log("Copied mapping text to clipboard.")
-
     def _apply_mapping_spec_to_table(
         self,
         mapping: dict[str, str],
         blocked: set[str],
+        *,
+        keep_unlisted: bool = False,
     ) -> int:
+        """Set the mapping table from a mapping (primary -> secondary) and blocked
+        primary columns. Rows in neither are cleared, or with keep_unlisted left as
+        they are (unless their secondary column is now mapped to another row)."""
         if self.mapping_tree is None:
             return 0
         join_primary = self.primary_join_var.get()
         join_secondary = self.secondary_join_var.get()
         blocked_casefold = {col.casefold() for col in blocked}
+        claimed = {s.strip() for s in mapping.values()}
         used_secondary: set[str] = set()
         loaded = 0
         for row_id in self.mapping_tree.get_children(""):
@@ -1935,6 +1953,10 @@ class SheetMergeGUI:
             s = str(s).strip()
             if p == join_primary and s == join_secondary:
                 self.mapping_tree.item(row_id, values=(p, s, "join"))
+                continue
+            if keep_unlisted and p not in mapping and p.casefold() not in blocked_casefold:
+                if s and s in claimed:
+                    self.mapping_tree.item(row_id, values=(p, "", ""))
                 continue
 
             next_secondary = mapping.get(p, "").strip()
@@ -1959,45 +1981,30 @@ class SheetMergeGUI:
         mapping, blocked = parse_mapping_text_with_blocks(in_path.read_text(encoding="utf-8"))
         return self._apply_mapping_spec_to_table(mapping, blocked)
 
-    def load_mapping_from_clipboard(self) -> None:
-        try:
-            text = self.root.clipboard_get()
-            mapping, blocked = parse_mapping_text_with_blocks(text)
-        except Exception as exc:
-            messagebox.showerror("Mapping", f"Could not load mapping from clipboard: {exc}")
+    def _restore_last_merge_mapping(self) -> None:
+        """Start the mapping table from the last merge of this secondary file (its
+        merge_runs record beside the output, else beside the inputs): every merge
+        saves its mapping, so a reopened job picks up where it left off. Rows the
+        last merge did not record keep the table's own suggestions."""
+        secondary = self.secondary_path_var.get().strip()
+        if not secondary or self.mapping_tree is None:
             return
-        loaded = self._apply_mapping_spec_to_table(mapping, blocked)
-        self.log(f"Loaded {loaded} mapping rows from clipboard.")
-
-    def save_mapping_file(self) -> None:
-        lines = self._mapping_text_lines()
-        path = filedialog.asksaveasfilename(
-            title="Save mapping file",
-            defaultextension=".txt",
-            initialfile="mapping_overrides.txt",
-            filetypes=[("Text", "*.txt"), ("All files", "*.*")],
-        )
-        if not path:
+        folders: list[Path] = []
+        for value in (self.output_path_var.get(), secondary, self.primary_path_var.get()):
+            if value.strip():
+                folder = Path(value.strip()).parent
+                if folder not in folders:
+                    folders.append(folder)
+        run = latest_merge_run(folders, Path(secondary).name)
+        if run is None:
             return
-        out_path = expand_path(path)
-        out_path.write_text("\n".join(lines), encoding="utf-8")
-        self.log(f"Saved mapping file: {out_path}")
-
-    def load_mapping_file(self) -> None:
-        path = filedialog.askopenfilename(
-            title="Load mapping file",
-            filetypes=[("Text", "*.txt"), ("All files", "*.*")],
-        )
-        if not path:
-            return
-        in_path = expand_path(path)
-        try:
-            loaded = self.load_mapping_path(in_path)
-        except Exception as exc:
-            messagebox.showerror("Mapping", f"Could not parse mapping file: {exc}")
-            return
-
-        self.log(f"Loaded {loaded} mapping rows from file: {in_path}")
+        mapping, blocked = previous_merge_mapping(run)
+        loaded = self._apply_mapping_spec_to_table(mapping, blocked, keep_unlisted=True)
+        if loaded or blocked:
+            self.log(
+                f"Mapping from the last merge ({run.get('run_id', '')}): {loaded} column(s) set"
+                + (f", {len(blocked)} blocked" if blocked else "") + "."
+            )
 
     def refresh_inputs(self) -> None:
         primary = resolve_path(self.primary_path_var.get()) if self.primary_path_var.get().strip() else None
@@ -2092,13 +2099,7 @@ class SheetMergeGUI:
             xlsx_write_mode=self.xlsx_write_mode_var.get(),  # type: ignore[arg-type]
             report_enabled=bool(self.report_enabled_var.get()),
             archive_secondary=bool(self.archive_secondary_var.get()),
-            **_record_folders(
-                merge_records_folder(
-                    self.launch_project_root,
-                    output_path if self.output_mode_var.get() != "overwrite" else primary_path,
-                    launch_paths.output_dir() if launch_paths.is_test_run() else None,
-                )
-            ),
+            **_record_folders(self._merge_records_folder(output_path, primary_path)),
             manual_mapping=self._table_mapping(),
             blocked_primary_columns=self._run_blocked_primary_columns(),
         )
@@ -2232,145 +2233,6 @@ class SheetMergeGUI:
             self.log(line)
         return proc.wait(), lines
 
-    def _show_local_preflight(self, options: MergeOptions) -> None:
-        analysis = analyze_merge(options)
-        lines = [
-            f"Primary: {options.primary_path}",
-            f"Secondary: {options.secondary_path}",
-            f"Primary sheet: {options.primary_sheet or '(csv)'}",
-            f"Secondary sheet: {options.secondary_sheet or '(csv)'}",
-            f"Primary join: {analysis.primary_join}",
-            f"Secondary join: {analysis.secondary_join}",
-            f"Rows primary/secondary: {analysis.primary_rows}/{analysis.secondary_rows}",
-            f"Columns primary/secondary: {analysis.primary_columns}/{analysis.secondary_columns}",
-            f"Duplicate rows primary/secondary: {analysis.primary_duplicate_rows}/{analysis.secondary_duplicate_rows}",
-            f"Conflict rows: {analysis.conflict_rows}",
-            f"Mapped columns: {analysis.mapped_columns}",
-            f"Unmapped primary columns: {len(analysis.unmapped_primary_columns)}",
-            f"Unused secondary columns: {len(analysis.unused_secondary_columns)}",
-            f"Mapping mode: {options.mapping_mode}",
-            f"Threshold/top_n: {options.threshold}/{options.top_n}",
-            f"Duplicate policies: primary={options.duplicate_policy_primary}, secondary={options.duplicate_policy_secondary}",
-            f"Conflict policy: {options.conflict_policy}",
-            f"Output mode: {options.output_mode}",
-            f"Row order: {options.row_order}",
-            f"XLSX write mode: {options.xlsx_write_mode}",
-            f"Report enabled: {options.report_enabled}",
-            f"Archive secondary: {options.archive_secondary}",
-            f"Manual mappings: {len(options.manual_mapping)}",
-            f"Blocked primary columns: {len(options.blocked_primary_columns)}",
-        ]
-        if analysis.unmapped_primary_columns:
-            lines.append("")
-            lines.append("Unmapped primary:")
-            lines.append(", ".join(analysis.unmapped_primary_columns))
-        if analysis.unused_secondary_columns:
-            lines.append("")
-            lines.append("Unused secondary:")
-            lines.append(", ".join(analysis.unused_secondary_columns))
-        messagebox.showinfo("Preflight Summary", "\n".join(lines))
-
-    def show_preflight(self) -> None:
-        try:
-            options = self.collect_options()
-            semantic = self._collect_semantic_settings()
-        except Exception as exc:
-            self._set_backend_status("error (preflight)")
-            self._record_run_history("preflight", "Validation", f"error: {exc}")
-            messagebox.showerror("Preflight failed", str(exc))
-            return
-        try:
-            self._set_backend_status("running unified (preflight)")
-            self.log("Running preflight via unified wrapper backend...")
-            cmd = self._build_unified_cmd(options, mode="preflight", semantic=semantic)
-            code, lines = self._run_unified_cmd(cmd)
-            if code != 0:
-                tail = "\n".join(lines[-12:]) if lines else f"Exit code {code}"
-                raise RuntimeError(tail)
-            self._set_backend_status("Unified wrapper (preflight)")
-            self._record_run_history("preflight", "Unified wrapper", "ok")
-            messagebox.showinfo("Preflight Summary", "\n".join(lines))
-        except Exception as exc:
-            self._set_backend_status("Fallback local (preflight)")
-            self.log(f"Unified preflight backend failed; falling back to local analyzer: {exc}")
-            if semantic.enabled:
-                self.log(
-                    "JSON semantic checks are unavailable in local fallback mode; "
-                    "preflight will run without semantic filtering."
-                )
-            try:
-                self._show_local_preflight(options)
-                self._set_backend_status("Fallback local (preflight)")
-                result = "ok"
-                if semantic.enabled:
-                    result = "ok (semantic checks unavailable in fallback)"
-                self._record_run_history("preflight", "Local fallback", result)
-            except Exception as inner:
-                self._set_backend_status("error (preflight)")
-                self._record_run_history("preflight", "Local fallback", f"error: {inner}")
-                messagebox.showerror("Preflight failed", str(inner))
-
-    def generate_test_data_click(self) -> None:
-        try:
-            out_dir = filedialog.askdirectory(title="Select output folder for sample files")
-            if not out_dir:
-                return
-            file_format = "xlsx" if messagebox.askyesno(
-                "Sample format",
-                "Generate XLSX files?\nYes = XLSX, No = CSV",
-            ) else "csv"
-            prefix = simpledialog.askstring("Sample prefix", "File prefix", initialvalue="sheet_merge_sample")
-            if prefix is None:
-                return
-            primary_rows = simpledialog.askinteger(
-                "Primary rows",
-                "Rows for primary sample",
-                initialvalue=12,
-                minvalue=2,
-                maxvalue=50000,
-            )
-            if primary_rows is None:
-                return
-            secondary_rows = simpledialog.askinteger(
-                "Secondary rows",
-                "Rows for secondary sample",
-                initialvalue=9,
-                minvalue=2,
-                maxvalue=50000,
-            )
-            if secondary_rows is None:
-                return
-            generated = generate_sample_files(
-                output_dir=Path(out_dir),
-                file_format=file_format,
-                prefix=prefix,
-                primary_rows=primary_rows,
-                secondary_rows=secondary_rows,
-            )
-            self.primary_path_var.set(str(generated.primary_path))
-            self.secondary_path_var.set(str(generated.secondary_path))
-            self.output_path_var.set("")
-            self.refresh_inputs()
-            if generated.primary_sheet:
-                self.primary_sheet_var.set(generated.primary_sheet)
-            if generated.secondary_sheet:
-                self.secondary_sheet_var.set(generated.secondary_sheet)
-            self.refresh_inputs()
-            if "respondent_id" in self.primary_cols:
-                self.primary_join_var.set("respondent_id")
-            if "respondent_id" in self.secondary_cols:
-                self.secondary_join_var.set("respondent_id")
-            self._refresh_mapping_table(preserve_existing=False)
-            self.log(f"Sample files generated: {generated.primary_path} | {generated.secondary_path}")
-            messagebox.showinfo(
-                "Sample data generated",
-                f"Primary: {generated.primary_path}\nSecondary: {generated.secondary_path}",
-            )
-        except Exception as exc:
-            self.log(f"Sample generation failed: {exc}")
-            self.log(traceback.format_exc().strip())
-            messagebox.showerror("Sample generation failed", str(exc))
-
     def _carry_over_combined_demographics(self, run_path: Path | None) -> str:
         """Local-engine counterpart of the CLI's post-merge Combined Demographics carry-over."""
         if not run_path:
@@ -2395,6 +2257,31 @@ class SheetMergeGUI:
             self.log(line)
         return note
 
+    def _confirm_merge_check(self, options: MergeOptions) -> bool:
+        """The check every merge runs first (what Preflight Summary used to show):
+        nothing to say goes straight on; duplicate IDs or columns that will not
+        line up are listed and the merge goes ahead only if the user says so."""
+        try:
+            analysis = analyze_merge(options)
+        except Exception as exc:  # the merge reports its own errors
+            self.log(f"Check before merging skipped: {exc}")
+            return True
+        issues = merge_check_issues(analysis, options.primary_join)
+        self.log(
+            f"Check: {analysis.primary_rows} primary and {analysis.secondary_rows} secondary rows, "
+            f"{analysis.mapped_columns} mapped column(s)"
+            + (f"; {len(issues)} thing(s) to review." if issues else "; nothing to review.")
+        )
+        if not issues:
+            return True
+        for issue in issues:
+            self.log(f"Check: {issue}")
+        return messagebox.askyesno(
+            "Check before merging",
+            "\n\n".join(issues) + "\n\nMerge anyway?",
+            icon=messagebox.WARNING,
+        )
+
     def run_merge_click(self) -> None:
         self.log("Starting merge...")
         try:
@@ -2414,6 +2301,10 @@ class SheetMergeGUI:
                 if not proceed:
                     self.log("Merge cancelled by user (overwrite confirmation).")
                     return
+            if not self._confirm_merge_check(options):
+                self._record_run_history("merge", "Check", "cancelled")
+                self.log("Merge cancelled after the check.")
+                return
             self._set_backend_status("running unified (merge)")
             self.log("Running merge via unified wrapper backend...")
             cmd = self._build_unified_cmd(options, mode="run", semantic=semantic)

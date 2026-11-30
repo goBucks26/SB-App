@@ -11,9 +11,12 @@ from sheetMerging_gui import (
     _dialog_initial_directory,
     _record_folders,
     _scoped_launch_path,
+    merge_check_issues,
     merge_records_folder,
+    preview_block_line,
+    test_table_gen_json,
 )
-from sheet_merge_core import MergeOptions
+from sheet_merge_core import MergeOptions, latest_merge_run, previous_merge_mapping
 
 
 class _FakeVar:
@@ -62,12 +65,24 @@ class SheetMergingGuiTests(unittest.TestCase):
         self.assertEqual(_scoped_launch_path(str(outside), project), "")
         self.assertEqual(_dialog_initial_directory("", data), str(data.resolve()))
 
+    def test_test_run_uses_this_waves_questionnaire_from_the_test_table_gen_run(self) -> None:
+        test_dir = self._tmpdir() / "PlatformTest"
+        self.assertIsNone(test_table_gen_json(test_dir, "NPA3889"))  # no test Table Gen run
+        self.assertIsNone(test_table_gen_json(None, "NPA3889"))
+        extra = test_dir / "Job" / "Table Gen" / "Extra Outputs"
+        extra.mkdir(parents=True)
+        (extra / "NPA3880 Week 1 FinalJSON.json").write_text("{}", encoding="utf-8")  # another survey's
+        mine = extra / "NPA3889 Week 2 FinalJSON.json"
+        mine.write_text("{}", encoding="utf-8")
+        self.assertEqual(test_table_gen_json(test_dir, "NPA3889"), mine)
+        self.assertIsNone(test_table_gen_json(test_dir, ""))
+
     def test_reports_and_archived_inputs_go_to_data_merge(self) -> None:
         project = self._tmpdir()
         merge = project / "Data" / "Merge"
         merge.mkdir(parents=True)
         output = merge / "NPA9999ts.csv"
-        test_folder = project / "Job" / "OG Clean" / "NPA9999pt"
+        test_folder = project / "PlatformTest" / "Data" / "Merge"
 
         self.assertEqual(merge_records_folder(project, output, None), merge)
         self.assertEqual(merge_records_folder(project, output, test_folder), test_folder)
@@ -363,6 +378,121 @@ class SheetMergingGuiTests(unittest.TestCase):
         )
         self.assertEqual(filtered["q3"], "4900_q3")
         self.assertEqual(filtered["q4"], "q3")
+
+    def test_check_before_merging_lists_only_what_needs_review(self) -> None:
+        from types import SimpleNamespace
+
+        def analysis(**changes):
+            values = dict(
+                primary_join="survnum", secondary_join="survnum",
+                primary_duplicate_rows=0, secondary_duplicate_rows=0,
+                unmapped_primary_columns=["survnum", "timeseries"],
+                unused_secondary_columns=["survnum", "3700_q1", "3778_q9"],  # earlier waves' scoped columns
+            )
+            values.update(changes)
+            return SimpleNamespace(**values)
+
+        self.assertEqual(merge_check_issues(analysis()), [])  # a clean merge goes straight on
+
+        issues = merge_check_issues(analysis(
+            secondary_duplicate_rows=2,
+            unmapped_primary_columns=["timeseries", "q12", "q13"],
+            unused_secondary_columns=["3700_q1", "q11"],
+        ))
+        self.assertEqual(issues, [
+            "Duplicate respondent IDs: 0 row(s) in the primary file, 2 in the secondary.",
+            "2 primary column(s) not mapped (blank for the earlier wave's rows): q12, q13",
+            "1 secondary column(s) not mapped (added as extra columns): q11",
+        ])
+
+        many = merge_check_issues(analysis(unmapped_primary_columns=[f"q{n}" for n in range(1, 26)]))
+        self.assertTrue(many[0].endswith("q19, q20 and 5 more"))
+
+    def test_json_preview_finds_the_selected_questions_block(self) -> None:
+        lines = [
+            "JSON Mapping Preview",
+            "Mapped question columns: 3",
+            "",
+            "1. q1 -> q1",
+            "  Primary NPA3889: Q1 ...",
+            "",
+            "2. q10 -> q9",
+            "",
+            "3. q1a -> q1a",
+        ]
+        self.assertEqual(preview_block_line(lines, "q1"), 4)
+        self.assertEqual(preview_block_line(lines, "q10"), 7)  # not confused with q1
+        self.assertEqual(preview_block_line(lines, "q1a"), 9)
+        self.assertIsNone(preview_block_line(lines, "survnum"))  # join or unmapped: opens at the top
+        self.assertIsNone(preview_block_line(lines, ""))  # nothing selected
+
+    def test_reopened_merge_starts_from_the_last_merges_mapping(self) -> None:
+        import json
+
+        merge = self._tmpdir() / "Data" / "Merge"
+        (merge / "merge_runs").mkdir(parents=True)
+
+        def record(name: str, secondary: str, rows: list[tuple[str, str, str]], **extra) -> None:
+            payload = {
+                "secondary_path": str(merge / secondary),
+                "column_mappings": [
+                    {"primary_col": p, "secondary_col": s, "method": m, "linked": True} for p, s, m in rows
+                ],
+                **extra,
+            }
+            (merge / "merge_runs" / f"{name}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+        record("merge_20261101T000000Z", "NPA3880ts.csv", [("q4", "q4", "manual")])  # another trend file
+        record(
+            "merge_20261102T000000Z",
+            "NPA3778SB.csv",
+            [("survnum", "survnum", "join"), ("q1", "q1", "auto_exact"), ("q4", "q3", "manual"),
+             ("timeseries", "timeseries", "timeseries_system"), ("3778_q9", "q9", "timeseries_extra")],
+            manual_mapping_input=[{"primary_col": "q5", "secondary_col": "q6"}],
+            blocked_primary_columns=["q7"],
+        )
+        self.assertEqual(
+            previous_merge_mapping(latest_merge_run([merge], "NPA3778SB.csv")),
+            ({"q1": "q1", "q4": "q3", "q5": "q6"}, {"q7"}),  # derived rows left to the merge
+        )
+        self.assertIsNone(latest_merge_run([merge], "NPA3700SB.csv"))
+
+        gui = SheetMergeGUI.__new__(SheetMergeGUI)
+        logged: list[str] = []
+        gui.log = logged.append
+        gui.primary_path_var = _FakeVar(str(merge / "NPA3889PT.csv"))
+        gui.secondary_path_var = _FakeVar(str(merge / "NPA3778SB.csv"))
+        gui.output_path_var = _FakeVar(str(merge / "NPA3889ts.csv"))
+        gui.primary_join_var = _FakeVar("survnum")
+        gui.secondary_join_var = _FakeVar("survnum")
+        gui.secondary_cols = ["survnum", "q1", "q3", "q4", "q6", "q8"]
+        gui.mapping_tree = _FakeMappingTree(
+            {
+                "join": ("survnum", "survnum", "join"),
+                "q1": ("q1", "q1", "auto_exact"),
+                "q4": ("q4", "q4", "auto_exact"),  # the last merge mapped it to q3
+                "q5": ("q5", "", ""),
+                "q7": ("q7", "", ""),
+                "q8": ("q8", "q8", "auto_exact"),  # new since the last merge: kept
+                "q9": ("q9", "q3", "auto_fuzzy"),  # its secondary now belongs to q4: cleared
+            }
+        )
+
+        gui._restore_last_merge_mapping()
+
+        self.assertEqual(
+            gui.mapping_tree.rows,
+            {
+                "join": ("survnum", "survnum", "join"),
+                "q1": ("q1", "q1", "manual"),
+                "q4": ("q4", "q3", "manual"),
+                "q5": ("q5", "q6", "manual"),
+                "q7": ("q7", "", "blocked"),
+                "q8": ("q8", "q8", "auto_exact"),
+                "q9": ("q9", "", ""),
+            },
+        )
+        self.assertEqual(logged, ["Mapping from the last merge (merge_20261102T000000Z): 3 column(s) set, 1 blocked."])
 
     def test_launch_fills_empty_paths_from_merge_folder(self) -> None:
         import os
