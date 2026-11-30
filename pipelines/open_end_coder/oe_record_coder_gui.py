@@ -75,9 +75,11 @@ def default_session_path(context: LaunchContext) -> Path:
     return base / f"{survey_name}.oe_session.sqlite"
 
 
-def wincross_export_folder(session_path: Path, work_dir: Path | None) -> Path:
-    """Where Export WinCross Table opens: the job's Data\\Partial\\OEs (the session's own
-    OEs folder, e.g. "OEs - pt" on a test run), else the launcher's OEs folder, else the session's folder."""
+def oe_output_folder(session_path: Path, work_dir: Path | None) -> Path:
+    """Where every open-end output goes (coded CSV, WinCross table, audit, codebook):
+    the job's Data\\Partial\\OEs, i.e. the session's own OEs folder, else the launcher's
+    OEs folder, else the session's folder. The survey data and the preliminary and
+    working code lists stay where they are."""
     folder = session_path.parent
     if folder.name.casefold().startswith("oes"):
         return folder
@@ -528,7 +530,7 @@ class RecordCoderApp:
 
         ttk.Label(
             export,
-            text="Export writes the coded CSV, the WinCross open-end table and the coding audit.",
+            text="Export writes the coded CSV, the WinCross open-end table and the coding audit to the OEs folder.",
             foreground="#6b6b6b",
         ).grid(row=1, column=1, columnspan=4, padx=6, pady=(0, 6), sticky="w")
 
@@ -1827,10 +1829,18 @@ class RecordCoderApp:
         else:
             self.review_status_var.set("Import survey data to begin.")
 
+    def _oe_folder(self, fallback: Path | None = None) -> Path:
+        """The OEs folder this session's outputs go to (inside PlatformTest on a test run)."""
+        if self.session is not None:
+            folder = oe_output_folder(self.session.path, self.context.work_dir)
+        else:
+            folder = self.context.work_dir or fallback or Path.cwd()
+        return launch_paths.test_folder(folder)
+
     def _set_default_export(self, source_path: Path) -> None:
         name = f"{source_path.stem}.OE-coded.csv"
-        # Beside the imported file; in a test run, the same place inside PlatformTest.
-        self.export_var.set(str(launch_paths.test_folder(source_path.parent) / name))
+        # In the OEs folder with the other open-end outputs, not beside the survey data.
+        self.export_var.set(str(self._oe_folder(source_path.parent) / name))
 
     def browse_export(self) -> None:
         current = Path(self.export_var.get()) if self.export_var.get().strip() else Path.cwd() / "OE-coded.csv"
@@ -1851,8 +1861,8 @@ class RecordCoderApp:
             messagebox.showinfo("Open Output Folder", "Import survey data first.")
 
     def export_coded_csv(self) -> None:
-        """Export: the coded CSV, then the WinCross open-end table (in the OEs folder)
-        and the coding audit (beside the CSV), all in one go."""
+        """Export: the coded CSV, the WinCross open-end table and the coding audit, all
+        in the OEs folder, in one go."""
         try:
             session = self._session_required()
             summary = session.export_coded_csv(Path(self.export_var.get().strip()))
@@ -1867,7 +1877,7 @@ class RecordCoderApp:
         ]
         try:
             table = session.export_wincross_tables(
-                wincross_export_folder(session.path, self.context.work_dir) / f"{survey}.OE-wincross.txt"
+                self._oe_folder() / f"{survey}.OE-wincross.txt"
             )
             details.append(
                 f"WinCross table ({table.question_count} question(s), {table.code_count} code(s)):\n{table.output_path}"
@@ -1880,7 +1890,7 @@ class RecordCoderApp:
         except Exception as exc:  # the coded CSV is already written
             details.append(f"WinCross table not written: {exc}")
         try:
-            audit = session.export_audit_csv(Path(summary.output_path).with_name(f"{survey}.OE-audit.csv"))
+            audit = session.export_audit_csv(self._oe_folder() / f"{survey}.OE-audit.csv")
             details.append(f"Audit:\n{audit}")
         except Exception as exc:
             details.append(f"Audit not written: {exc}")
@@ -1893,7 +1903,7 @@ class RecordCoderApp:
     def export_codebook(self) -> None:
         if self.session is None:
             return
-        base = Path(self.export_var.get()).parent if self.export_var.get().strip() else self.session.path.parent
+        base = self._oe_folder()  # with the other open-end outputs
         survey = self.session.get_meta("survey_id") or self.context.survey_id or "open_end"
         picked = filedialog.asksaveasfilename(
             title="Export Codebook",

@@ -66,9 +66,11 @@ source changes so the coder can review it.
    responses (assigned or in the imported data), after a confirmation; 97-99
    are kept and no code is renumbered.
 3. **Review & Export** shows completion (refreshed whenever the tab opens).
-   **Export** writes the coded CSV, the formatted WinCross open-end table (in
-   the OEs folder) and the coding audit (beside the CSV) in one go; **Export
-   Codebook** writes the code list workbook.
+   **Export** writes the coded CSV, the formatted WinCross open-end table and
+   the coding audit in one go; **Export Codebook** writes the code list
+   workbook. Every open-end output goes to the job's `Data\Partial\OEs` folder
+   (with the session and the Claude review folders); only the survey data and
+   the preliminary and working code lists stay where they are.
 
 The WinCross export is generated from effective record assignments and current
 codebook metadata. It includes user codes, edited category labels,

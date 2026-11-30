@@ -11,6 +11,22 @@ import oe_record_coder_core as core  # noqa: E402
 import oe_record_coder_gui as gui  # noqa: E402
 
 
+class OutputFolderTests(unittest.TestCase):
+    def test_the_coded_csv_defaults_to_the_oes_folder_not_beside_the_data(self) -> None:
+        from types import SimpleNamespace
+        from unittest import mock
+
+        oes = Path("C:/Job/Data/Partial/OEs")
+        app = gui.RecordCoderApp.__new__(gui.RecordCoderApp)
+        app.session = SimpleNamespace(path=oes / "NPA3889.oe_session.sqlite")
+        app.context = SimpleNamespace(work_dir=oes)
+        app.export_var = SimpleNamespace(value="", set=lambda v: setattr(app.export_var, "value", v))
+        with mock.patch.dict("os.environ", {"SURVEY_PLATFORM_TEST_RUN": ""}):
+            app._set_default_export(Path("C:/Job/Data/NPA3889.csv"))
+            self.assertEqual(Path(app.export_var.value), oes / "NPA3889.OE-coded.csv")
+            self.assertEqual(app._oe_folder(), oes)  # the WinCross table, audit and codebook too
+
+
 class ImportCodesTests(unittest.TestCase):
     """Import Codes takes either kind of code file and sends it to the right import."""
 
@@ -73,15 +89,15 @@ class RecordCoderGuiHelpersTests(unittest.TestCase):
             Path(r"C:\Projects\NPA9999\Data\Partial\Open Ends\NPA9999.oe_session.sqlite").resolve(),
         )
 
-    def test_wincross_export_opens_in_the_oes_folder(self) -> None:
+    def test_open_end_outputs_go_to_the_oes_folder(self) -> None:
         here = Path(__file__).resolve().parent
         oes = Path("C:/Job/Data/Partial/OEs")
-        self.assertEqual(gui.wincross_export_folder(oes / "NPA1.oe_session.sqlite", None), oes)
+        self.assertEqual(gui.oe_output_folder(oes / "NPA1.oe_session.sqlite", None), oes)
         test_oes = Path("C:/Job/PlatformTest/Data/Partial/OEs")
-        self.assertEqual(gui.wincross_export_folder(test_oes / "NPA1.oe_session.sqlite", here), test_oes)
+        self.assertEqual(gui.oe_output_folder(test_oes / "NPA1.oe_session.sqlite", here), test_oes)
         elsewhere = Path("C:/Users/x/AppData/Local/OpenEndCoder")
-        self.assertEqual(gui.wincross_export_folder(elsewhere / "a.oe_session.sqlite", here), here)
-        self.assertEqual(gui.wincross_export_folder(elsewhere / "a.oe_session.sqlite", None), elsewhere)
+        self.assertEqual(gui.oe_output_folder(elsewhere / "a.oe_session.sqlite", here), here)
+        self.assertEqual(gui.oe_output_folder(elsewhere / "a.oe_session.sqlite", None), elsewhere)
 
     def test_code_choice_round_trip(self) -> None:
         item = core.CodeInfo(
