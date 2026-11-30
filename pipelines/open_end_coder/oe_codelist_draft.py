@@ -55,7 +55,7 @@ NONANSWER_PATTERNS = [
         r"^(i )?(do not|dont|really do not)( really)? know\b|^not sure\b|^i am not sure\b|^unsure\b|^no idea\b|"
         r"^(i )?(have )?no (idea|clue|comment|comments|opinion|answer)\b|^no comment|^unknown$|^pass$|"
         r"^(i )?(can not|do not) (remember|recall)\b|^not certain\b|^refused?\b|^prefer not\b|^skip\b")),
-    ("96", "Have not heard enough / need more info", re.compile(
+    ("96", "Have not heard enough/need more info", re.compile(
         r"^(i )?(have not|have n't|never|did not) (heard|seen|read)\b|^not (heard|seen) (much|anything|enough)\b|"
         r"^(i )?(do not|have not) (know|heard) (much|enough|anything) about\b|^need (more|to) (info|information|research|learn|know)\b|"
         r"^(i )?(need|have) to (do|look|research)\b|^nothing (yet|so far)\b|^not much (info|information)\b")),
@@ -106,7 +106,7 @@ def question_stopwords(question: str) -> set[str]:
 # Phrase families found anywhere in a response; a response is a non-answer when
 # little real content remains after removing them and filler words.
 NONANSWER_FAMILIES = [
-    ("Have not heard enough / need more info", re.compile(
+    ("Have not heard enough/need more info", re.compile(
         r"\b(have not|have n't|never|not|did not|do not) (heard|hearing|seen|read|watched|been following|following|followed|"
         r"paying attention|kept up|keep up)\b|\bheard nothing\b|\bnot (familiar|aware)\b|\bnot heard\b|"
         r"\b(need|have|want) to (look|research|learn|find out|read|hear) (more|into|up|about)\b|\bneed to (do|know) more\b|"
@@ -143,7 +143,7 @@ NOT_HEARING_RE = re.compile(
 # Opinion words make a short answer a remark even beside "nothing"
 # ("nothing specific, just positive vibes").
 OPINION_WORDS = set("positive negative good bad great terrible horrible awful nice like likes love hate hates lie lies liar".split())
-NOT_HEARD = "Have not heard enough / need more info"
+NOT_HEARD = "Have not heard enough/need more info"
 NOT_HEARD_CHOICES = {"96": NOT_HEARD, "97": "Nothing", "99": "Don't know"}
 
 
@@ -196,7 +196,7 @@ def split_clauses(text: str) -> list[str]:
 
 # --- Shared helpers ----------------------------------------------------------
 
-STANDARD_LABELS = ["Have not heard enough / need more info", "Nothing", "Don't know"]
+STANDARD_LABELS = ["Have not heard enough/need more info", "Nothing", "Don't know"]
 
 
 def _standard_codes(texts: list[str], question: str = "", not_heard: str | None = None) -> tuple[list[DraftCode], list[int]]:
@@ -251,7 +251,7 @@ def _label(member_texts: list[str], terms: list[str]) -> str:
         phrase, count = candidates.most_common(1)[0]
         if count >= 2:
             return phrase[:1].upper() + phrase[1:]
-    return " / ".join(terms[:3]).replace("_", " ")
+    return "/".join(terms[:3]).replace("_", " ")
 
 
 def _finish(codes: list[DraftCode], substantive: list[int], assigned: set[int], standard: list[DraftCode]) -> list[DraftCode]:

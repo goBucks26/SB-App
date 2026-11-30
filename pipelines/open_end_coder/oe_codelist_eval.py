@@ -200,7 +200,7 @@ def internal_quality(predicted: list[DraftCode], vectors: np.ndarray) -> dict[st
 
 
 STANDARD_CODES = {"94", "95", "96", "97", "98", "99"}
-NON_THEME_LABELS = {"Other", "Nothing", "Don't know", "Have not heard enough / need more info"}
+NON_THEME_LABELS = {"Other", "Nothing", "Don't know", "Have not heard enough/need more info"}
 
 
 def load_questions(sample: int | None = None, seed: int = 7) -> list[dict]:

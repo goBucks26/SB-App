@@ -46,6 +46,12 @@ def clean_text(value: object | None) -> str:
     return re.sub(r"\s+", " ", str(value)).strip()
 
 
+def label_text(value: object | None) -> str:
+    """A code label as stored and exported: cleaned, with no spaces around a "/"
+    divider ("Have not heard enough/need more info", "Roads/potholes")."""
+    return re.sub(r"\s*/\s*", "/", clean_text(value))
+
+
 def supercategory_text(value: object | None) -> str:
     """Supercategories (NETs) are always upper case."""
     return clean_text(value).upper()
@@ -286,7 +292,7 @@ def _wincross_records(text: str) -> list[tuple[str, str, str]]:
     )
     return [
         (
-            clean_text(match.group("label")),
+            label_text(match.group("label")),
             clean_text(match.group("expression")),
             clean_text(match.group("flags")),
         )
@@ -1368,7 +1374,7 @@ class CodingSession:
                 "INSERT INTO codes(question_id, code, label, supercategory, direction, source, active, created_at, updated_at) "
                 "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(question_id, code) DO NOTHING",
-                (question_id, code, clean_text(label), supercategory_text(supercategory), direction, source, int(active), timestamp, timestamp),
+                (question_id, code, label_text(label), supercategory_text(supercategory), direction, source, int(active), timestamp, timestamp),
             )
             return
         self.connection.execute(
@@ -1377,7 +1383,7 @@ class CodingSession:
             "ON CONFLICT(question_id, code) DO UPDATE SET label=excluded.label, "
             "supercategory=excluded.supercategory, direction=excluded.direction, source=excluded.source, "
             "active=excluded.active, updated_at=excluded.updated_at",
-            (question_id, code, clean_text(label), supercategory_text(supercategory), direction, source, int(active), timestamp, timestamp),
+            (question_id, code, label_text(label), supercategory_text(supercategory), direction, source, int(active), timestamp, timestamp),
         )
 
     def upsert_code(
@@ -1413,7 +1419,7 @@ class CodingSession:
                     now_iso(),
                     question.name,
                     normalized_code,
-                    json.dumps({"label": clean_text(label), "supercategory": supercategory_text(supercategory)}),
+                    json.dumps({"label": label_text(label), "supercategory": supercategory_text(supercategory)}),
                 ),
             )
         return self.get_code(question_id, normalized_code)
@@ -1583,7 +1589,7 @@ class CodingSession:
             for row in rows:
                 question_name = clean_text(row.get(question_col)) if question_col else (only_question.name if only_question else "")
                 code = normalize_code(row.get(code_col))
-                label = clean_text(row.get(label_col))
+                label = label_text(row.get(label_col))
                 if question_name and code and label and CODE_RE.fullmatch(code):
                     entries.append(
                         (
@@ -1607,7 +1613,7 @@ class CodingSession:
                         continue
                     for raw in worksheet.iter_rows(values_only=True):
                         code = normalize_code(raw[0] if len(raw) > 0 else "")
-                        label = clean_text(raw[1] if len(raw) > 1 else "")
+                        label = label_text(raw[1] if len(raw) > 1 else "")
                         if code and label and CODE_RE.fullmatch(code):
                             supercategory = supercategory_text(raw[2] if len(raw) > 2 else "")
                             direction = clean_text(raw[3] if len(raw) > 3 else "")
@@ -1822,7 +1828,7 @@ class CodingSession:
                     added += 1
                     continue
 
-                existing_label = clean_text(row["label"])
+                existing_label = label_text(row["label"])
                 existing_supercategory = clean_text(row["supercategory"])
                 updates: dict[str, str] = {}
                 if not existing_label and entry.label:
@@ -2049,7 +2055,7 @@ class CodingSession:
                 worksheet.append(["Code", "Category", "Supercategory", "Direction", "Source", "Active"])
                 for item in self.list_codes(question.id, include_inactive=True):
                     worksheet.append(
-                        [item.code, item.label, item.supercategory, item.direction, item.source, "Y" if item.active else "N"]
+                        [item.code, label_text(item.label), item.supercategory, item.direction, item.source, "Y" if item.active else "N"]
                     )
                 worksheet.freeze_panes = "A3"
             workbook.save(output_path)
@@ -2095,7 +2101,7 @@ class CodingSession:
             rows: list[dict[str, str]] = []
             for code in ordered_codes:
                 item = metadata.get(code)
-                label = clean_text(item.label) if item is not None else ""
+                label = label_text(item.label) if item is not None else ""
                 if not label:
                     unlabeled.append(f"{question.name}:{code}")
                     label = f"(Label not set - code {code})"

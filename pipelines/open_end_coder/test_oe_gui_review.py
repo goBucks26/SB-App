@@ -41,6 +41,31 @@ class GuiReviewTests(unittest.TestCase):
         with oe.CodingSession(self.session_path) as session:
             session.import_data(data, key_column="survnum")
 
+    def test_a_test_session_looks_in_the_test_and_live_table_gen_folders(self):
+        project = self.folder / "NPA9999 Project"
+        live = project / "Job" / "Table Gen"
+        session_dir = project / "PlatformTest" / "Data" / "Partial" / "OEs"
+        session_dir.mkdir(parents=True)
+        live.mkdir(parents=True)
+        session = session_dir / "NPA9999.oe_session.sqlite"
+        data = project / "Data" / "NPA9999.csv"
+        self.assertEqual(gui_review._questionnaire_folders(session, data), [session_dir, live])
+
+        test_gen = project / "PlatformTest" / "Job" / "Table Gen"
+        test_gen.mkdir(parents=True)
+        self.assertEqual(gui_review._questionnaire_folders(session, data), [session_dir, test_gen, live])
+
+    def test_whether_the_job_uses_96_comes_from_its_code_list(self):
+        with oe.CodingSession(self.session_path) as session:
+            question = session.questions()[0]
+            self.assertFalse(gui_review.session_uses_96(session))  # no code list yet: not heard is 97
+            session.upsert_code(question.id, "96", label="Climate change")  # 96 as a theme (Stelson tracks)
+            self.assertFalse(gui_review.session_uses_96(session))
+            session.upsert_code(question.id, "96", label="Have not heard enough / need more info")
+            self.assertTrue(gui_review.session_uses_96(session))
+            session.upsert_code(question.id, "96", label="Haven't heard anything")
+            self.assertTrue(gui_review.session_uses_96(session))
+
     def test_no_code_list_drafts_from_scratch(self):
         with mock.patch.object(embed_drafter, "embed", fake_embed), \
                 mock.patch("oe_codelist_eval.load_questions", return_value=[]):

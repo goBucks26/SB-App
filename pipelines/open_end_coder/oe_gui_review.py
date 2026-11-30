@@ -45,7 +45,8 @@ sys.path.insert(0, str(HERE))
 import oe_llm_review as llm  # noqa: E402
 import oe_record_coder_core as oe  # noqa: E402
 
-STANDARD_LABEL_WORDS = {"have not heard enough / need more info", "nothing", "none", "other", "don't know", "dont know"}
+# Compared after oe.label_text, so "enough / need" and "enough/need" both match.
+STANDARD_LABEL_WORDS = {"have not heard enough/need more info", "nothing", "none", "other", "don't know", "dont know"}
 
 
 @dataclass
@@ -59,7 +60,7 @@ class PreparedReview:
 
 def _theme_codes(session: oe.CodingSession, question_id: int) -> list[oe.CodeInfo]:
     return [c for c in session.list_codes(question_id)
-            if not (c.code in llm.STANDARD and c.label.strip().casefold() in STANDARD_LABEL_WORDS)]
+            if not (c.code in llm.STANDARD and oe.label_text(c.label).casefold() in STANDARD_LABEL_WORDS)]
 
 
 def session_has_code_list(session: oe.CodingSession) -> bool:
@@ -100,15 +101,16 @@ def review_folder(session_path: Path, mode: str, questions: list[str] | None = N
 
 
 def _questionnaire_folders(session_path: Path, source: Path) -> list[Path]:
-    """Where this job's Table Gen questionnaire (*JSON.json) is: beside the session (a test
-    run's folder), else Job/Table Gen in the nearest job folder above the session or its
-    data file. The session's saved project folder is not used: it is whichever job the
+    """Where this job's Table Gen questionnaire (*JSON.json) is: beside the session, and
+    Job/Table Gen in the folders above the session (else above its data file), at most
+    two: a test run's PlatformTest copy and the live job's. find_questionnaire takes the
+    newest. The session's saved project folder is not used: it is whichever job the
     launcher last opened the session with."""
     for start in (session_path.resolve().parent, source.resolve().parent):
-        for folder in (start, *start.parents):
-            table_gen = folder / "Job" / "Table Gen"
-            if table_gen.is_dir():
-                return [session_path.resolve().parent, table_gen]
+        found = [folder / "Job" / "Table Gen" for folder in (start, *start.parents)
+                 if (folder / "Job" / "Table Gen").is_dir()][:2]
+        if found:
+            return [session_path.resolve().parent, *found]
     return [session_path.resolve().parent]
 
 
@@ -199,16 +201,34 @@ def _draft_from_session(session_path: Path, out: Path, *, not_heard: str | None,
     return runner.write_workbook(out, spec, results), notes
 
 
-def prepare_review(session_path: Path, *, uses_96: bool = False, detail: str = "fine",
+# A code 96 labelled like this means the job files "have not heard anything" under 96.
+NOT_HEARD_96_RE = re.compile(r"\bnot heard\b|\bhaven'?t heard\b|need more info", re.IGNORECASE)
+
+
+def session_uses_96(session: oe.CodingSession) -> bool:
+    """Whether this job codes "have not heard enough" as 96, read from its code list: some
+    question has 96 labelled that way. Otherwise (no code list yet, or 96 is a theme or
+    unused, as on the Stelson tracks) not-heard answers are 97 Nothing."""
+    return any(
+        code.code == "96" and NOT_HEARD_96_RE.search(code.label or "")
+        for question in session.questions()
+        for code in session.list_codes(question.id, include_inactive=True)
+    )
+
+
+def prepare_review(session_path: Path, *, uses_96: bool | None = None, detail: str = "fine",
                    folder: Path | None = None, recheck: tuple[str, ...] = ("98", "flagged", "codes"),
                    questions: tuple[str, ...] = ()) -> PreparedReview:
     """``questions`` limits the review to those questions (all of them when empty).
-    The picked questions must all have a code list (continue) or all lack one (from scratch)."""
+    The picked questions must all have a code list (continue) or all lack one (from scratch).
+    ``uses_96`` (96 = "Have not heard enough") is read from the session's code list when not given."""
     session_path = Path(session_path).resolve()
     with oe.CodingSession(session_path) as session:
         if session.active_dataset() is None:
             raise ValueError("Import survey data into the session first.")
         picked, mode = _pick_questions(session, tuple(questions))
+        if uses_96 is None:
+            uses_96 = session_uses_96(session)
         everything = len(picked) == len(session.questions())
     folder = folder or review_folder(session_path, mode, None if everything else picked)
     folder.mkdir(parents=True, exist_ok=True)
@@ -238,14 +258,14 @@ def _python() -> list[str]:
     return [launcher, "-3"] if launcher else [shutil.which("python") or "python"]
 
 
-def prepare_review_anywhere(session_path: Path, *, uses_96: bool = False,
+def prepare_review_anywhere(session_path: Path, *, uses_96: bool | None = None,
                             recheck: tuple[str, ...] = ("98", "flagged", "codes"),
                             questions: tuple[str, ...] = ()) -> PreparedReview:
     """prepare_review, run through the source Python when this is the packaged exe:
     drafting needs numpy and the local embedding model, which the exe does not carry."""
     if not FROZEN:
         return prepare_review(session_path, uses_96=uses_96, recheck=recheck, questions=questions)
-    command = (_python() + [str(HERE / "oe_gui_review.py"), "prepare", str(session_path)] + (["--uses-96"] if uses_96 else [])
+    command = (_python() + [str(HERE / "oe_gui_review.py"), "prepare", str(session_path)] + ({True: ["--uses-96"], False: ["--no-96"]}.get(uses_96, []))
                + ["--recheck", ",".join(recheck), "--questions", ",".join(questions)])
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     done = subprocess.run(command, cwd=str(HERE), capture_output=True, text=True, encoding="utf-8", creationflags=flags)
@@ -286,10 +306,15 @@ def run_claude(cli: str, review: PreparedReview, log_path: Path | None = None) -
                             stdin=subprocess.DEVNULL, creationflags=flags)
 
 
-def import_review(session_path: Path, workbook: Path, *, uses_96: bool = False, overwrite_coded: bool = False) -> str:
-    """Apply a finished review workbook to the session; returns the import report."""
+def import_review(session_path: Path, workbook: Path, *, uses_96: bool | None = None,
+                  overwrite_coded: bool = False) -> str:
+    """Apply a finished review workbook to the session; returns the import report.
+    ``uses_96`` is read from the session's code list when not given."""
     import oe_review_import as review_import
 
+    if uses_96 is None:
+        with oe.CodingSession(Path(session_path)) as session:
+            uses_96 = session_uses_96(session)
     questions = review_import.read_review(Path(workbook), () if uses_96 else ("96",))
     if not questions:
         raise ValueError("No 'Qn final list' / 'Qn recoded' sheets in that workbook.")
@@ -372,7 +397,9 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("prepare", help="prepare a Claude review folder for a coder session (prints JSON)")
     p.add_argument("session")
-    p.add_argument("--uses-96", action="store_true", help="the job uses 96 Have not heard enough")
+    p.add_argument("--uses-96", dest="uses_96", action="store_true", default=None,
+                   help="the job uses 96 Have not heard enough (default: read from the session's code list)")
+    p.add_argument("--no-96", dest="uses_96", action="store_false", help="the job does not use 96 (not heard is 97)")
     p.add_argument("--recheck", default="98,flagged,codes", help="send back: 98, flagged (responses), codes (flagged codes); comma separated, '' for none")
     p.add_argument("--questions", default="", help="only these questions, comma separated (e.g. Q12,Q14); '' for all")
     args = parser.parse_args()

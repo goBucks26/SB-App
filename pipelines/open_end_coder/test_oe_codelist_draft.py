@@ -47,7 +47,7 @@ def fake_embed(texts, model=None, *, cache=False):
 
 class NonAnswerTests(unittest.TestCase):
     def test_house_non_answers(self):
-        self.assertEqual(draft.classify_nonanswer("I have not heard enough about him"), "Have not heard enough / need more info")
+        self.assertEqual(draft.classify_nonanswer("I have not heard enough about him"), "Have not heard enough/need more info")
         self.assertEqual(draft.classify_nonanswer("Nothing"), "Nothing")
         self.assertEqual(draft.classify_nonanswer("idk"), "Don't know")
         self.assertEqual(draft.classify_nonanswer(""), "Don't know")
@@ -55,7 +55,7 @@ class NonAnswerTests(unittest.TestCase):
     def test_house_rules_from_analyst_coding(self):
         hearing = "In a few words, what are you hearing about Smith lately?"
         self.assertEqual(draft.classify_nonanswer("Not hearing anything", hearing), "Nothing")
-        self.assertEqual(draft.classify_nonanswer("Not hearing anything"), "Have not heard enough / need more info")
+        self.assertEqual(draft.classify_nonanswer("Not hearing anything"), "Have not heard enough/need more info")
         self.assertIsNone(draft.classify_nonanswer("There is nothing good about her", hearing))
         self.assertEqual(draft.light_tokens("He is pro-life"), ["prolife"])
 
@@ -88,9 +88,9 @@ class NonAnswerTests(unittest.TestCase):
     def test_job_chooses_the_not_heard_code(self):
         hearing = "In a few words, what are you hearing about Smith lately?"
         text = "Our of town and not following local news"
-        self.assertEqual(draft.classify_nonanswer(text, hearing), "Have not heard enough / need more info")
+        self.assertEqual(draft.classify_nonanswer(text, hearing), "Have not heard enough/need more info")
         self.assertEqual(draft.classify_nonanswer(text, hearing, "97"), "Nothing")
-        self.assertEqual(draft.classify_nonanswer("Not hearing anything", hearing, "96"), "Have not heard enough / need more info")
+        self.assertEqual(draft.classify_nonanswer("Not hearing anything", hearing, "96"), "Have not heard enough/need more info")
         with self.assertRaises(ValueError):
             draft.classify_nonanswer(text, hearing, "95")
 
@@ -141,7 +141,7 @@ class KeywordsByMeaningTests(unittest.TestCase):
         themes = [set(c.members) for c in codes if c.label not in embed_drafter.STANDARD_OR_OTHER]
         self.assertTrue(any({0, 1, 2, 3} <= t for t in themes), by_label)
         self.assertTrue(any({9, 10, 11, 12} <= t for t in themes), by_label)
-        self.assertEqual(by_label["Have not heard enough / need more info"], {13})
+        self.assertEqual(by_label["Have not heard enough/need more info"], {13})
         self.assertEqual(by_label["Nothing"], {14})
         self.assertEqual(by_label["Don't know"], {15})
         coded = {i for c in codes for i in c.members}

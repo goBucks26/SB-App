@@ -56,7 +56,7 @@ sys.path.insert(0, str(HERE))
 
 from oe_lead_in import option_direction  # noqa: E402
 
-STANDARD = {"96": "Have not heard enough / need more info", "97": "Nothing", "98": "Other", "99": "Don't know"}
+STANDARD = {"96": "Have not heard enough/need more info", "97": "Nothing", "98": "Other", "99": "Don't know"}
 AUTO_FLAG_SHARE = 0.09  # a theme code held by more than this share of respondents is flagged for a split review
 NON_ANSWERS = {"96", "97", "99"}
 MAX_CODES = 3

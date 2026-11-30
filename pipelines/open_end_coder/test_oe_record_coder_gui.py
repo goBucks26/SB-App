@@ -11,6 +11,46 @@ import oe_record_coder_core as core  # noqa: E402
 import oe_record_coder_gui as gui  # noqa: E402
 
 
+class ImportCodesTests(unittest.TestCase):
+    """Import Codes takes either kind of code file and sends it to the right import."""
+
+    def _app(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        app = gui.RecordCoderApp.__new__(gui.RecordCoderApp)
+        app.codelist_var = SimpleNamespace(value="", get=lambda: app.codelist_var.value,
+                                           set=lambda v: setattr(app.codelist_var, "value", v))
+        app.data_var = SimpleNamespace(get=lambda: "")
+        app.context = SimpleNamespace(work_dir=None)
+        app.load_codelist = mock.Mock()
+        app.import_wincross_codebook = mock.Mock()
+        return app, mock
+
+    def test_a_working_code_list_loads_for_every_question(self) -> None:
+        app, mock = self._app()
+        with mock.patch.object(gui.filedialog, "askopenfilename", return_value="C:/Job/NPA3889 Working Codelist.xlsx"):
+            app.import_codes()
+        self.assertEqual(app.codelist_var.get(), "C:/Job/NPA3889 Working Codelist.xlsx")
+        app.load_codelist.assert_called_once_with()
+        app.import_wincross_codebook.assert_not_called()
+
+    def test_a_wincross_codebook_goes_to_the_codebook_question(self) -> None:
+        app, mock = self._app()
+        with mock.patch.object(gui.filedialog, "askopenfilename", return_value="C:/Job/NPA3880 Q6 codes.TXT"):
+            app.import_codes()
+        app.import_wincross_codebook.assert_called_once_with(Path("C:/Job/NPA3880 Q6 codes.TXT"))
+        app.load_codelist.assert_not_called()
+        self.assertEqual(app.codelist_var.get(), "")  # the code list field keeps the working code list
+
+    def test_cancelling_the_dialog_imports_nothing(self) -> None:
+        app, mock = self._app()
+        with mock.patch.object(gui.filedialog, "askopenfilename", return_value=""):
+            app.import_codes()
+        app.load_codelist.assert_not_called()
+        app.import_wincross_codebook.assert_not_called()
+
+
 class RecordCoderGuiHelpersTests(unittest.TestCase):
     def test_launch_context_accepts_survey_launcher_arguments(self) -> None:
         context = gui.parse_launch_context(
@@ -37,7 +77,7 @@ class RecordCoderGuiHelpersTests(unittest.TestCase):
         here = Path(__file__).resolve().parent
         oes = Path("C:/Job/Data/Partial/OEs")
         self.assertEqual(gui.wincross_export_folder(oes / "NPA1.oe_session.sqlite", None), oes)
-        test_oes = Path("C:/Job/OG Clean/NPA1pt/Data/Partial/OEs - pt")
+        test_oes = Path("C:/Job/PlatformTest/Data/Partial/OEs")
         self.assertEqual(gui.wincross_export_folder(test_oes / "NPA1.oe_session.sqlite", here), test_oes)
         elsewhere = Path("C:/Users/x/AppData/Local/OpenEndCoder")
         self.assertEqual(gui.wincross_export_folder(elsewhere / "a.oe_session.sqlite", here), here)

@@ -36,7 +36,7 @@ import oe_record_coder_core as oe  # noqa: E402
 
 OTHER_NET = "OTHER"  # 98 "Other" always sits under it; new codes with no better NET may too
 STANDARD_LABELS = {
-    "96": "Have not heard enough / need more info",
+    "96": "Have not heard enough/need more info",
     "97": "Nothing",
     "98": "Other",
     "99": "Don't know",
@@ -154,7 +154,7 @@ def _read_final_list(question: ReviewQuestion, rows: list[tuple], title: str) ->
         code = _code(row[columns["code"]])
         if not code:  # NET subtotal rows and notes
             continue
-        label = _text(row[columns["label"]])
+        label = oe.label_text(row[columns["label"]])  # no spaces around a "/" divider
         net = _text(row[net_column]) if net_column is not None and net_column < len(row) else ""
         if code in question.codes:
             question.problems.append(f"{title}: code {code} is listed twice; the first entry is kept.")

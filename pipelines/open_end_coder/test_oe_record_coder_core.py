@@ -81,6 +81,15 @@ def timeseries_rows() -> list[dict[str, str]]:
     return rows
 
 
+class LabelTextTests(unittest.TestCase):
+    def test_labels_have_no_spaces_around_a_slash_divider(self) -> None:
+        self.assertEqual(core.label_text("Have not heard enough / need more info"), "Have not heard enough/need more info")
+        self.assertEqual(core.label_text("Roads /  potholes"), "Roads/potholes")
+        self.assertEqual(core.label_text("Roads/ potholes / traffic"), "Roads/potholes/traffic")
+        self.assertEqual(core.label_text("  Crime  "), "Crime")  # still cleaned as before
+        self.assertEqual(core.label_text(None), "")
+
+
 class RecordCoderCoreTests(unittest.TestCase):
     def test_detects_key_and_open_end_question(self) -> None:
         headers = ["Survnum", "q16", "c16_1", "c16_2", "other"]

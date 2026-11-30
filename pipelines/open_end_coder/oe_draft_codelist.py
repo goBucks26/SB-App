@@ -47,7 +47,7 @@ import oe_record_coder_core as oe  # noqa: E402
 from oe_lead_in import find_lead_in, lead_in_column, option_direction  # noqa: E402
 
 STANDARD_NUMBERS = {
-    "Have not heard enough / need more info": "96",
+    "Have not heard enough/need more info": "96",
     "Nothing": "97",
     "Other": "98",
     "Don't know": "99",
@@ -356,8 +356,12 @@ def open_end_columns(headers: list[str]) -> list[str]:
 
 
 def find_questionnaire(folders: list[Path]) -> Path | None:
-    """The newest Table Gen questionnaire file (*JSON.json) in these folders."""
-    found = [path for folder in folders if folder and folder.is_dir() for path in folder.glob("*JSON.json")]
+    """The newest Table Gen questionnaire file (*JSON.json) in these folders or their
+    Extra Outputs subfolders (where Table Gen writes it)."""
+    found = [
+        path for folder in folders if folder and folder.is_dir()
+        for path in (*folder.glob("*JSON.json"), *(folder / "Extra Outputs").glob("*JSON.json"))
+    ]
     return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
 

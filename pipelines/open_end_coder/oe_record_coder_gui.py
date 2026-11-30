@@ -149,10 +149,7 @@ class RecordCoderApp:
         self.edit_review_flag_var = tk.BooleanVar(value=False)
         self.edit_review_note_var = tk.StringVar()
         self.edit_source_var = tk.StringVar(value="user")
-        self.codelist_overwrite_var = tk.BooleanVar(value=False)
-        self.uses_96_var = tk.BooleanVar(value=False)
         self.recheck_var = tk.BooleanVar(value=True)
-        self.wincross_overwrite_var = tk.BooleanVar(value=False)
 
         self.export_var = tk.StringVar()
         self.review_status_var = tk.StringVar(value="Import survey data to begin.")
@@ -195,13 +192,10 @@ class RecordCoderApp:
         header = ttk.Frame(outer)
         header.pack(fill=tk.X, pady=(0, 8))
         ttk.Label(header, textvariable=self.project_var).pack(side=tk.LEFT)
+        ttk.Label(header, text="   Session:").pack(side=tk.LEFT)
+        ttk.Label(header, textvariable=self.session_var).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(header, text="Open Session", command=self.open_session).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(header, text="New Session", command=self.new_session).pack(side=tk.RIGHT)
-
-        session_line = ttk.Frame(outer)
-        session_line.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(session_line, text="Session").pack(side=tk.LEFT)
-        ttk.Label(session_line, textvariable=self.session_var).pack(side=tk.LEFT, padx=(8, 0))
 
         setup = ttk.LabelFrame(outer, text="Project Inputs")
         setup.pack(fill=tk.X, pady=(0, 8))
@@ -215,25 +209,17 @@ class RecordCoderApp:
         self.key_combo.grid(row=0, column=4, padx=4, pady=5)
         ttk.Button(setup, text="Import / Update", command=self.import_data).grid(row=0, column=5, padx=6, pady=5)
 
-        ttk.Label(setup, text="Working codelist").grid(row=1, column=0, sticky="w", padx=6, pady=5)
-        ttk.Entry(setup, textvariable=self.codelist_var).grid(row=1, column=1, sticky="ew", padx=6, pady=5)
-        ttk.Button(setup, text="Browse", command=self.browse_codelist).grid(row=1, column=2, padx=4, pady=5)
-        ttk.Checkbutton(
-            setup,
-            text="Overwrite existing metadata",
-            variable=self.codelist_overwrite_var,
-        ).grid(row=1, column=3, columnspan=2, padx=6, pady=5, sticky="e")
-        ttk.Button(setup, text="Load Codelist", command=self.load_codelist).grid(row=1, column=5, padx=6, pady=5)
+        ttk.Label(setup, text="Code list").grid(row=1, column=0, sticky="w", padx=6, pady=5)
+        ttk.Entry(setup, textvariable=self.codelist_var).grid(row=1, column=1, columnspan=4, sticky="ew", padx=6, pady=5)
+        ttk.Button(setup, text="Import Codes...", command=self.import_codes).grid(row=1, column=5, padx=6, pady=5)
 
         ttk.Label(setup, text="Claude review").grid(row=2, column=0, sticky="w", padx=6, pady=5)
         ttk.Label(
             setup,
-            text="No code list yet: drafts from scratch. With a code list (an earlier day or a preliminary list): "
-                 "codes only new responses, adding codes after the reused ones.",
+            text="Drafts a code list, or codes new responses against the existing one.",
         ).grid(row=2, column=1, sticky="w", padx=6, pady=5)
         checks = ttk.Frame(setup)
         checks.grid(row=2, column=2, padx=4, pady=5, sticky="w")
-        ttk.Checkbutton(checks, text="Job uses 96", variable=self.uses_96_var).pack(anchor="w")
         ttk.Checkbutton(checks, text="Recheck 98s, flagged responses and codes", variable=self.recheck_var).pack(anchor="w")
         ttk.Button(setup, text="Import Review Workbook...", command=self.import_review_workbook).grid(
             row=2, column=3, columnspan=2, padx=4, pady=5, sticky="e"
@@ -250,6 +236,11 @@ class RecordCoderApp:
         notebook.add(coding_tab, text="Code Responses")
         notebook.add(codebook_tab, text="Codebook")
         notebook.add(review_tab, text="Review & Export")
+        # The review summary refreshes whenever its tab is opened.
+        notebook.bind(
+            "<<NotebookTabChanged>>",
+            lambda _event: self.refresh_review() if notebook.select() == str(review_tab) else None,
+        )
         self._build_coding_tab(coding_tab)
         self._build_codebook_tab(codebook_tab)
         self._build_review_tab(review_tab)
@@ -309,7 +300,6 @@ class RecordCoderApp:
         search = ttk.Entry(controls, textvariable=self.response_search_var, width=24)
         search.pack(side=tk.LEFT, padx=(6, 6), fill=tk.X, expand=True)
         search.bind("<KeyRelease>", lambda _event: self.refresh_responses())
-        ttk.Button(controls, text="Refresh", command=self.refresh_responses).pack(side=tk.LEFT, padx=(6, 0))
         self.wave_lock_button = ttk.Button(controls, text="Unlock Prior Waves...", command=self.toggle_prior_waves)
         self.wave_lock_button.pack(side=tk.LEFT, padx=(6, 0))
         ttk.Label(controls, textvariable=self.response_progress_var).pack(side=tk.RIGHT, padx=(12, 0))
@@ -381,10 +371,7 @@ class RecordCoderApp:
 
         order_row = ttk.Frame(editor)
         order_row.pack(fill=tk.X, pady=(0, 8))
-        ttk.Button(order_row, text="Move Up", command=lambda: self.move_assignment(-1)).pack(side=tk.LEFT)
-        ttk.Button(order_row, text="Move Down", command=lambda: self.move_assignment(1)).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(order_row, text="Remove", command=self.remove_assignment_code).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(order_row, text="Clear", command=self.clear_assignment_codes).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(order_row, text="Remove", command=self.remove_assignment_code).pack(side=tk.LEFT)
         ttk.Button(order_row, text="Restore Original", command=self.reset_assignment).pack(side=tk.RIGHT)
 
         flag_row = ttk.Frame(editor)
@@ -396,17 +383,15 @@ class RecordCoderApp:
 
         actions = ttk.Frame(editor)
         actions.pack(fill=tk.X)
-        ttk.Button(actions, text="Save Assignment", command=self.save_assignment).pack(side=tk.LEFT)
-        ttk.Button(actions, text="Save & Next Pending", command=lambda: self.save_assignment(next_pending=True)).pack(
-            side=tk.LEFT, padx=(6, 0)
-        )
+        ttk.Button(
+            actions, text="Save & Next Pending", command=lambda: self.save_assignment(next_pending=True),
+            style="Accent.TButton",
+        ).pack(side=tk.LEFT)
+        ttk.Button(actions, text="Save Assignment", command=self.save_assignment).pack(side=tk.LEFT, padx=(6, 0))
 
         bulk_actions = ttk.Frame(editor)
         bulk_actions.pack(fill=tk.X, pady=(6, 0))
         ttk.Button(bulk_actions, text="Apply to Matching Text", command=self.apply_matching_text).pack(side=tk.LEFT)
-        ttk.Button(bulk_actions, text="Clean Up Others", command=self.cleanup_other_code).pack(
-            side=tk.LEFT, padx=(6, 0)
-        )
 
     def _build_codebook_tab(self, tab: ttk.Frame) -> None:
         controls = ttk.Frame(tab)
@@ -424,16 +409,9 @@ class RecordCoderApp:
         ttk.Button(controls, text="Clear Blank Codes", command=self.clear_blank_codes).pack(
             side=tk.RIGHT, padx=(0, 6)
         )
-        ttk.Button(
-            controls,
-            text="Import WinCross Codebook",
-            command=self.import_wincross_codebook,
-        ).pack(side=tk.RIGHT, padx=(0, 6))
-        ttk.Checkbutton(
-            controls,
-            text="Overwrite existing",
-            variable=self.wincross_overwrite_var,
-        ).pack(side=tk.RIGHT, padx=(0, 8))
+        ttk.Button(controls, text="Clean Up Others", command=self.cleanup_other_code).pack(
+            side=tk.RIGHT, padx=(0, 6)
+        )
 
         paned = ttk.Panedwindow(tab, orient=tk.HORIZONTAL)
         paned.pack(fill=tk.BOTH, expand=True)
@@ -545,17 +523,18 @@ class RecordCoderApp:
         ttk.Label(export, text="Coded CSV").grid(row=0, column=0, padx=6, pady=8, sticky="w")
         ttk.Entry(export, textvariable=self.export_var).grid(row=0, column=1, padx=6, pady=8, sticky="ew")
         ttk.Button(export, text="Browse", command=self.browse_export).grid(row=0, column=2, padx=4, pady=8)
-        ttk.Button(export, text="Export Coded CSV", command=self.export_coded_csv, style="Accent.TButton").grid(row=0, column=3, padx=6, pady=8)
+        ttk.Button(export, text="Export", command=self.export_coded_csv, style="Accent.TButton").grid(row=0, column=3, padx=6, pady=8)
         ttk.Button(export, text="Open Output Folder", command=self.open_output_folder).grid(row=0, column=4, padx=(0, 6), pady=8)
+
+        ttk.Label(
+            export,
+            text="Export writes the coded CSV, the WinCross open-end table and the coding audit.",
+            foreground="#6b6b6b",
+        ).grid(row=1, column=1, columnspan=4, padx=6, pady=(0, 6), sticky="w")
 
         secondary = ttk.Frame(tab)
         secondary.pack(fill=tk.X)
-        ttk.Button(secondary, text="Refresh Review", command=self.refresh_review).pack(side=tk.LEFT)
         ttk.Button(secondary, text="Export Codebook", command=self.export_codebook).pack(side=tk.RIGHT)
-        ttk.Button(secondary, text="Export Audit", command=self.export_audit).pack(side=tk.RIGHT, padx=(0, 6))
-        ttk.Button(secondary, text="Export WinCross Table", command=self.export_wincross_table).pack(
-            side=tk.RIGHT, padx=(0, 6)
-        )
 
     def _session_required(self) -> core.CodingSession:
         if self.session is None:
@@ -682,28 +661,38 @@ class RecordCoderApp:
             )
         )
 
-    def browse_codelist(self) -> None:
-        initial = Path(self.data_var.get()).parent if self.data_var.get().strip() else (self.context.work_dir or Path.home())
+    def import_codes(self) -> None:
+        """Import Codes: a working code list (.xlsx/.xlsm/.csv, every question) or a
+        WinCross codebook (.txt, into the question shown on the Codebook tab).
+        Existing labels are kept; the report lists any that differ, with a button
+        to overwrite them."""
+        current = self.codelist_var.get().strip()
+        if current and Path(current).parent.is_dir():
+            initial = Path(current).parent
+        elif self.data_var.get().strip():
+            initial = Path(self.data_var.get().strip()).parent
+        else:
+            initial = self.context.work_dir or Path.home()
         picked = filedialog.askopenfilename(
-            title="Select Working Codelist",
-            initialdir=str(initial),
-            filetypes=[("Codelists", "*.csv *.xlsx *.xlsm"), ("All files", "*.*")],
+            title="Import Codes",
+            initialdir=str(initial if Path(initial).exists() else Path.home()),
+            initialfile=Path(current).name if current else "",
+            filetypes=[
+                ("Code lists", "*.xlsx *.xlsm *.csv *.txt"),
+                ("Working code list", "*.xlsx *.xlsm *.csv"),
+                ("WinCross codebook", "*.txt"),
+                ("All files", "*.*"),
+            ],
         )
-        if picked:
-            self.codelist_var.set(picked)
-
-    def load_codelist(self) -> None:
-        overwrite_existing = self.codelist_overwrite_var.get()
-        policy = (
-            "Differing nonblank metadata will be overwritten and reported."
-            if overwrite_existing
-            else "Existing nonblank metadata will be preserved and reported as conflicts."
-        )
-        if not messagebox.askyesno(
-            "Load working codelist",
-            f"Load this working codelist?\n\n{policy}",
-        ):
+        if not picked:
             return
+        if Path(picked).suffix.casefold() == ".txt":
+            self.import_wincross_codebook(Path(picked))
+        else:
+            self.codelist_var.set(picked)
+            self.load_codelist()
+
+    def load_codelist(self, *, overwrite_existing: bool = False) -> None:
         try:
             session = self._session_required()
             summary = session.load_codelist(
@@ -711,17 +700,20 @@ class RecordCoderApp:
                 overwrite_existing=overwrite_existing,
             )
         except Exception as exc:
-            messagebox.showerror("Codelist load failed", str(exc))
+            messagebox.showerror("Code list import failed", str(exc))
             return
         self.refresh_codebook()
         self.refresh_code_choices()
         self.status_var.set(
-            f"Loaded {summary.parsed_code_count} code definitions: "
+            f"Imported {summary.parsed_code_count} code definitions: "
             f"{summary.added_code_count} added, {summary.updated_code_count} updated, "
-            f"{len(summary.conflicts)} conflict(s) preserved, "
+            f"{len(summary.conflicts)} kept as they were, "
             f"{len(summary.overwrites)} field(s) overwritten."
         )
-        self.show_codelist_import_report(summary)
+        overwrite = None if overwrite_existing or not summary.conflicts else (
+            lambda: self.load_codelist(overwrite_existing=True)
+        )
+        self.show_codelist_import_report(summary, overwrite=overwrite)
 
     # --- Claude review ---------------------------------------------------------
 
@@ -743,13 +735,12 @@ class RecordCoderApp:
             return
         session_path = session.path
         questions = () if len(picked) == len(status) else tuple(picked)
-        uses_96 = self.uses_96_var.get()
         recheck = ("98", "flagged", "codes") if self.recheck_var.get() else ()
         outcome: dict[str, object] = {}
 
         def work() -> None:
             try:
-                outcome["review"] = review.prepare_review_anywhere(session_path, uses_96=uses_96, recheck=recheck,
+                outcome["review"] = review.prepare_review_anywhere(session_path, recheck=recheck,
                                                                    questions=questions)
             except Exception as exc:  # shown in the window
                 outcome["error"] = exc
@@ -940,7 +931,7 @@ class RecordCoderApp:
         ):
             return
         try:
-            report = review.import_review(session.path, Path(picked), uses_96=self.uses_96_var.get())
+            report = review.import_review(session.path, Path(picked))  # 96 use read from the code list
         except Exception as exc:
             messagebox.showerror("Import review failed", str(exc))
             return
@@ -978,16 +969,16 @@ class RecordCoderApp:
         box.configure(state="disabled")
         ttk.Button(frame, text="Close", command=window.destroy).pack(anchor="e", pady=(8, 0))
 
-    def show_codelist_import_report(self, summary: core.CodelistImportSummary) -> None:
+    def show_codelist_import_report(self, summary: core.CodelistImportSummary, overwrite=None) -> None:
         differences = [
-            ("Preserved", item) for item in summary.conflicts
+            ("Kept", item) for item in summary.conflicts
         ] + [
             ("Overwritten", item) for item in summary.overwrites
         ]
         overview = (
             f"Parsed {summary.parsed_code_count} codes | Added {summary.added_code_count} | "
             f"Updated {summary.updated_code_count} | Unchanged {summary.unchanged_code_count} | "
-            f"Preserved conflicts {len(summary.conflicts)} | "
+            f"Kept as they were {len(summary.conflicts)} | "
             f"Overwritten fields {len(summary.overwrites)}"
         )
         if not differences:
@@ -1057,57 +1048,40 @@ class RecordCoderApp:
         tree.grid(row=0, column=0, sticky="nsew")
         yscroll.grid(row=0, column=1, sticky="ns")
         xscroll.grid(row=1, column=0, sticky="ew")
-        ttk.Button(outer, text="Close", command=report.destroy).pack(anchor="e", pady=(10, 0))
+        self._report_buttons(outer, report, overwrite)
 
-    def import_wincross_codebook(self) -> None:
-        question = self._active_codebook_question()
+    def import_wincross_codebook(self, path: Path, *, overwrite_existing: bool = False, question=None) -> None:
+        """A WinCross codebook (.txt) for one question: the one shown on the Codebook tab."""
+        question = question or self._active_codebook_question()
         if self.session is None or question is None:
-            messagebox.showerror("WinCross import", "Import survey data and select a Codebook question first.")
+            messagebox.showerror(
+                "Import Codes",
+                "A WinCross codebook goes into one question: pick it on the Codebook tab first.",
+            )
             return
-        prior_path = self.session.get_meta("wincross_codebook_path")
-        if prior_path:
-            initial = Path(prior_path).parent
-        elif self.data_var.get().strip():
-            initial = Path(self.data_var.get().strip()).parent
-        else:
-            initial = self.context.work_dir or Path.home()
-        picked = filedialog.askopenfilename(
-            title=f"Import WinCross Codebook into {question.name}",
-            initialdir=str(initial if initial.exists() else Path.home()),
-            filetypes=[("WinCross text", "*.txt"), ("All files", "*.*")],
-        )
-        if not picked:
-            return
-        overwrite_existing = self.wincross_overwrite_var.get()
-        policy = (
-            "Differing nonblank labels and supercategories will be overwritten and reported."
-            if overwrite_existing
-            else "Existing nonblank labels and supercategories will be preserved and reported as conflicts."
-        )
-        if not messagebox.askyesno(
-            "Import WinCross Codebook",
-            f"Import code labels and NET groups into {question.name}?\n\n{policy}",
+        if not overwrite_existing and not messagebox.askyesno(
+            "Import Codes",
+            f"Import the WinCross code labels and NET groups in {path.name} into {question.name}?",
         ):
             return
         try:
-            summary = self.session.import_wincross_codebook(
-                Path(picked),
-                question.id,
-                overwrite_existing=overwrite_existing,
-            )
+            summary = self.session.import_wincross_codebook(path, question.id, overwrite_existing=overwrite_existing)
         except Exception as exc:
             messagebox.showerror("WinCross import failed", str(exc))
             return
         self.refresh_codebook()
         self.refresh_code_choices()
         self.status_var.set(
-            f"Imported WinCross metadata into {question.name}: {summary.added_code_count} added, "
+            f"Imported WinCross codes into {question.name}: {summary.added_code_count} added, "
             f"{summary.updated_code_count} updated, {len(summary.overwrites)} field(s) overwritten, "
-            f"{len(summary.conflicts)} conflict(s) preserved."
+            f"{len(summary.conflicts)} kept as they were."
         )
-        self.show_wincross_import_report(summary)
+        overwrite = None if overwrite_existing or not summary.conflicts else (
+            lambda: self.import_wincross_codebook(path, overwrite_existing=True, question=question)
+        )
+        self.show_wincross_import_report(summary, overwrite=overwrite)
 
-    def show_wincross_import_report(self, summary: core.WinCrossCodebookImportSummary) -> None:
+    def show_wincross_import_report(self, summary: core.WinCrossCodebookImportSummary, overwrite=None) -> None:
         report = tk.Toplevel(self.root)
         report.title("WinCross Codebook Import Report")
         report.transient(self.root)
@@ -1130,14 +1104,14 @@ class RecordCoderApp:
             text=(
                 f"Parsed {summary.parsed_code_count} codes | Added {summary.added_code_count} | "
                 f"Updated {summary.updated_code_count} existing codes | "
-                f"Unchanged {summary.unchanged_code_count} | Preserved conflicts {len(summary.conflicts)} | "
+                f"Unchanged {summary.unchanged_code_count} | Kept as they were {len(summary.conflicts)} | "
                 f"Overwritten fields {len(summary.overwrites)}"
             ),
         ).pack(anchor="w", pady=(4, 2))
         ttk.Label(outer, text=str(summary.source_path)).pack(anchor="w", pady=(0, 10))
 
         differences = [
-            ("Preserved", item) for item in summary.conflicts
+            ("Kept", item) for item in summary.conflicts
         ] + [
             ("Overwritten", item) for item in summary.overwrites
         ]
@@ -1189,7 +1163,24 @@ class RecordCoderApp:
         else:
             ttk.Label(outer, text="No metadata differences were found.").pack(anchor="w", pady=(8, 0))
 
-        ttk.Button(outer, text="Close", command=report.destroy).pack(anchor="e", pady=(10, 0))
+        self._report_buttons(outer, report, overwrite)
+
+    def _report_buttons(self, outer, report, overwrite) -> None:
+        """Close, and (when existing labels were kept) Overwrite These, which imports
+        the same file again replacing them."""
+        row = ttk.Frame(outer)
+        row.pack(fill=tk.X, pady=(10, 0))
+        ttk.Button(row, text="Close", command=report.destroy).pack(side=tk.RIGHT)
+        if overwrite is not None:
+            def run() -> None:
+                report.destroy()
+                overwrite()
+
+            ttk.Button(row, text="Overwrite These", command=run).pack(side=tk.RIGHT, padx=(0, 6))
+            ttk.Label(
+                row, text="Kept rows keep their current labels. Overwrite These replaces them with the imported ones.",
+                foreground="#6b6b6b",
+            ).pack(side=tk.LEFT)
 
     def refresh_all(self) -> None:
         session = self.session
@@ -1437,24 +1428,6 @@ class RecordCoderApp:
         del self.working_codes[int(selection[0])]
         self.refresh_assignment_list()
 
-    def clear_assignment_codes(self) -> None:
-        self.working_codes = []
-        self.refresh_assignment_list()
-
-    def move_assignment(self, delta: int) -> None:
-        if self.assignment_list is None:
-            return
-        selection = self.assignment_list.curselection()
-        if not selection:
-            return
-        index = int(selection[0])
-        target = index + delta
-        if target < 0 or target >= len(self.working_codes):
-            return
-        self.working_codes[index], self.working_codes[target] = self.working_codes[target], self.working_codes[index]
-        self.refresh_assignment_list()
-        self.assignment_list.selection_set(target)
-
     def create_code_from_coding(self) -> None:
         question = self._active_question()
         if self.session is None or question is None:
@@ -1544,18 +1517,12 @@ class RecordCoderApp:
         self.status_var.set(f"Applied explicit assignments to {changed} matching records.")
 
     def cleanup_other_code(self) -> None:
-        question = self._active_question()
+        """Codebook tab: remove a code from this question's records wherever another
+        final code exists (it starts from the code selected in the codebook)."""
+        question = self._active_codebook_question()
         if self.session is None or question is None:
             return
-        initial_code = ""
-        if self.assignment_list is not None:
-            selection = self.assignment_list.curselection()
-            if selection and int(selection[0]) < len(self.working_codes):
-                initial_code = self.working_codes[int(selection[0])]
-        if not initial_code:
-            filtered_code = self.response_code_filter_var.get().strip()
-            if filtered_code not in {ALL_CODE_FILTER, BLANK_CODE_FILTER}:
-                initial_code = filtered_code
+        initial_code = self.edit_code_var.get().strip()
         raw_code = simpledialog.askstring(
             "Clean Up Others",
             "Code to remove when another final code exists:",
@@ -1611,6 +1578,7 @@ class RecordCoderApp:
             messagebox.showerror("Clean Up Others failed", str(exc))
             return
         self.refresh_responses()
+        self.refresh_codebook()
         self.refresh_review()
         self.status_var.set(
             f"Removed code {code} from {summary.changed_response_count} {question.name} record(s); "
@@ -1861,9 +1829,8 @@ class RecordCoderApp:
 
     def _set_default_export(self, source_path: Path) -> None:
         name = f"{source_path.stem}.OE-coded.csv"
-        test_folder = launch_paths.output_dir() if launch_paths.is_test_run() else None
-        # Beside the imported file, except in a test run (never into the live job folders).
-        self.export_var.set(str((test_folder / name) if test_folder is not None else source_path.with_name(name)))
+        # Beside the imported file; in a test run, the same place inside PlatformTest.
+        self.export_var.set(str(launch_paths.test_folder(source_path.parent) / name))
 
     def browse_export(self) -> None:
         current = Path(self.export_var.get()) if self.export_var.get().strip() else Path.cwd() / "OE-coded.csv"
@@ -1884,22 +1851,44 @@ class RecordCoderApp:
             messagebox.showinfo("Open Output Folder", "Import survey data first.")
 
     def export_coded_csv(self) -> None:
+        """Export: the coded CSV, then the WinCross open-end table (in the OEs folder)
+        and the coding audit (beside the CSV), all in one go."""
         try:
             session = self._session_required()
             summary = session.export_coded_csv(Path(self.export_var.get().strip()))
         except Exception as exc:
             messagebox.showerror("Export failed", str(exc))
             return
+        survey = session.get_meta("survey_id") or self.context.survey_id or "open_end"
+        details = [
+            f"Coded CSV:\n{summary.output_path}",
+            f"Rows: {summary.row_count}; modified records: {summary.modified_records}; "
+            f"modified code cells: {summary.modified_cells}. The imported source file was not modified.",
+        ]
+        try:
+            table = session.export_wincross_tables(
+                wincross_export_folder(session.path, self.context.work_dir) / f"{survey}.OE-wincross.txt"
+            )
+            details.append(
+                f"WinCross table ({table.question_count} question(s), {table.code_count} code(s)):\n{table.output_path}"
+            )
+            if table.unlabeled_codes:
+                shown = ", ".join(table.unlabeled_codes[:20])
+                if len(table.unlabeled_codes) > 20:
+                    shown += f", and {len(table.unlabeled_codes) - 20} more"
+                details.append(f"Warning: these used codes have no category label (marked in the table): {shown}")
+        except Exception as exc:  # the coded CSV is already written
+            details.append(f"WinCross table not written: {exc}")
+        try:
+            audit = session.export_audit_csv(Path(summary.output_path).with_name(f"{survey}.OE-audit.csv"))
+            details.append(f"Audit:\n{audit}")
+        except Exception as exc:
+            details.append(f"Audit not written: {exc}")
         self.status_var.set(
-            f"Exported {summary.row_count} rows; changed {summary.modified_cells} cells across "
-            f"{summary.modified_records} records."
+            f"Exported {summary.row_count} rows, the WinCross table and the audit; changed "
+            f"{summary.modified_cells} cells across {summary.modified_records} records."
         )
-        messagebox.showinfo(
-            "Coded CSV Exported",
-            f"Output:\n{summary.output_path}\n\nRows: {summary.row_count}\n"
-            f"Modified records: {summary.modified_records}\nModified code cells: {summary.modified_cells}\n\n"
-            "The imported source file was not modified.",
-        )
+        messagebox.showinfo("Exported", "\n\n".join(details))
 
     def export_codebook(self) -> None:
         if self.session is None:
@@ -1921,62 +1910,6 @@ class RecordCoderApp:
             messagebox.showerror("Codebook export failed", str(exc))
             return
         self.status_var.set(f"Exported codebook: {output}")
-
-    def export_wincross_table(self) -> None:
-        if self.session is None:
-            return
-        base = wincross_export_folder(self.session.path, self.context.work_dir)
-        survey = self.session.get_meta("survey_id") or self.context.survey_id or "open_end"
-        picked = filedialog.asksaveasfilename(
-            title="Export WinCross Open-End Table",
-            initialdir=str(base),
-            initialfile=f"{survey}.OE-wincross.txt",
-            defaultextension=".txt",
-            filetypes=[("Text", "*.txt"), ("All files", "*.*")],
-        )
-        if not picked:
-            return
-        try:
-            summary = self.session.export_wincross_tables(Path(picked))
-        except Exception as exc:
-            messagebox.showerror("WinCross export failed", str(exc))
-            return
-        self.status_var.set(
-            f"Exported WinCross tables for {summary.question_count} question(s) and {summary.code_count} code(s)."
-        )
-        details = (
-            f"Output:\n{summary.output_path}\n\nQuestions: {summary.question_count}\nCodes: {summary.code_count}"
-        )
-        if summary.unlabeled_codes:
-            shown = ", ".join(summary.unlabeled_codes[:20])
-            if len(summary.unlabeled_codes) > 20:
-                shown += f", and {len(summary.unlabeled_codes) - 20} more"
-            details += (
-                "\n\nWarning: these used codes do not have category labels and were marked in the table:\n"
-                + shown
-            )
-        messagebox.showinfo("WinCross Table Exported", details)
-
-    def export_audit(self) -> None:
-        if self.session is None:
-            return
-        base = Path(self.export_var.get()).parent if self.export_var.get().strip() else self.session.path.parent
-        survey = self.session.get_meta("survey_id") or self.context.survey_id or "open_end"
-        picked = filedialog.asksaveasfilename(
-            title="Export Coding Audit",
-            initialdir=str(base),
-            initialfile=f"{survey}.OE-audit.csv",
-            defaultextension=".csv",
-            filetypes=[("CSV", "*.csv")],
-        )
-        if not picked:
-            return
-        try:
-            output = self.session.export_audit_csv(Path(picked))
-        except Exception as exc:
-            messagebox.showerror("Audit export failed", str(exc))
-            return
-        self.status_var.set(f"Exported audit: {output}")
 
     def close(self) -> None:
         if self.session is not None:

@@ -50,20 +50,25 @@ source changes so the coder can review it.
 1. **Code Responses** is the primary workspace. Codes are assigned in slot
    order to one respondent record at a time. Applying to identical text is an
    explicit bulk action that writes a separate assignment for every record.
-   **Clean Up Others** removes a selected final code from latest-wave records
-   only when another final code remains, leaving code-only records unchanged.
+   **Save & Next Pending** is the main button.
 2. **Codebook** manages category labels and supercategory grouping as secondary
-   metadata. Renaming a category does not alter respondent assignments. A daily
-   codelist fills blank labels, supercategories, and directions. Differing
-   nonblank metadata is preserved and reported by default. **Overwrite existing
-   metadata** explicitly replaces those differences, with every replacement
-   shown in the report and audit log. Existing WinCross open-end tables use the
-   same preserve-and-report policy when imported into the selected question.
+   metadata. Renaming a category does not alter respondent assignments.
+   **Import Codes...** (in Project Inputs) takes a working code list
+   (`.xlsx`/`.xlsm`/`.csv`, every question) or an existing WinCross open-end
+   table (`.txt`, into the question shown on this tab). It fills blank labels,
+   supercategories and directions and keeps differing nonblank ones, listing
+   them in its report; **Overwrite These** in the report imports the same file
+   again replacing them, every replacement shown and audited.
+   **Clean Up Others** removes a code (the one selected here) from this
+   question's latest-wave records only when another final code remains, leaving
+   code-only records unchanged.
    **Clear Blank Codes** drops the question's codes that have no label and no
    responses (assigned or in the imported data), after a confirmation; 97-99
    are kept and no code is renumbered.
-3. **Review & Export** shows completion and exports the coded CSV. Codebook,
-   audit, and formatted WinCross open-end table files are secondary outputs.
+3. **Review & Export** shows completion (refreshed whenever the tab opens).
+   **Export** writes the coded CSV, the formatted WinCross open-end table (in
+   the OEs folder) and the coding audit (beside the CSV) in one go; **Export
+   Codebook** writes the code list workbook.
 
 The WinCross export is generated from effective record assignments and current
 codebook metadata. It includes user codes, edited category labels,
@@ -95,7 +100,9 @@ review. Everything runs on this PC; no responses are sent anywhere.
    heard anything": by default it is 96, or 97 when it answers a "what are you
    hearing...?" question. Set `"not_heard": "97"` (or `"96"`, `"99"`) in the
    spec's options to file every not-heard answer under the job's code. The
-   Stelson tracks use 97 and keep 96 free for a theme. A remark beside the
+   Stelson tracks use 97 and keep 96 free for a theme. The Open-End Coder
+   works this out from the job's code list: a 96 labelled "Have not heard..."
+   means the job uses 96; otherwise (no list yet, or 96 is a theme) it is 97. A remark beside the
    non-answer keeps the response a real answer ("not hearing anything good",
    "I don't hear anything, but I know she lies").
 2. Words and phrases used by several responses become candidate codes; words
@@ -232,7 +239,7 @@ job's Table Gen questionnaire (`Job\Table Gen\*JSON.json` in the job folder
 above the session or its data file, or beside the session in a test run; the
 session's saved project folder is not used, since it is whichever job the
 launcher last opened it with); with one (an earlier day, or a preliminary list loaded with
-**Load Codelist**) it prepares only the uncoded responses, reused codes keeping
+**Import Codes...**) it prepares only the uncoded responses, reused codes keeping
 their numbers. It first asks which questions to prepare (all, or some: those
 picked must all have a code list or all lack one; `prepare --questions Q12,Q14`
 on the command line). With **Recheck** ticked, a code held by more than 9% of

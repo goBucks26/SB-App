@@ -627,7 +627,7 @@ def draft_keywords_by_meaning_house(texts: list[str], question: str, *, knowledg
 
 draft_keywords_by_meaning_house.uses_knowledge = True
 
-STANDARD_OR_OTHER = {"Other", "Nothing", "Don't know", "Have not heard enough / need more info"}
+STANDARD_OR_OTHER = {"Other", "Nothing", "Don't know", "Have not heard enough/need more info"}
 
 DRAFTERS = {
     "embedding_clusters": draft_embedding_clusters,
