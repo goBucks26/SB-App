@@ -1269,7 +1269,9 @@ def _repo_build_stage_map(
         elif name == "tomas_pipeline_manifest.json":
             tomas_output_paths.append(path_raw)
 
-    master_catalog_path = source_root / "timeseries_master.json"
+    master_catalog_path = source_root / "Catalog" / "timeseries_master.json"  # older merges: loose in the folder
+    if not master_catalog_path.exists():
+        master_catalog_path = source_root / "timeseries_master.json"
     merge_catalog_outputs = list(catalog_json_paths)
     if master_catalog_path.exists():
         merge_catalog_outputs.append(_display_path(master_catalog_path.resolve()))
@@ -4311,7 +4313,7 @@ def _resolve_archive_survey_json(code: str, near: tuple[Path, ...]) -> Path | No
 
     Looks beside the merge's own JSONs first (Project Startup copies the earlier
     wave's JSON into Data\\Merge), then in the client's job folders:
-    <client>\\<year>[\\<sub>]\\NPA<code>...\\Job\\Table Gen\\*JSON.json, where the
+    <client>\\<year>[\\<sub>]\\NPA<code>...\\Job\\Table Gen[\\Extra Outputs]\\*JSON.json, where the
     client folder is the one above the year folder the merge's files sit in.
     Test copies under OG Clean are skipped; the newest match wins.
     """
@@ -4343,7 +4345,9 @@ def _resolve_archive_survey_json(code: str, near: tuple[Path, ...]) -> Path | No
                 match = _ARCHIVE_JOB_RE.match(job.name)
                 if not job.is_dir() or not match or match.group(1) != code:
                     continue
-                found.extend(p for p in (job / "Job" / "Table Gen").glob("*JSON.json") if p.is_file())
+                table_gen = job / "Job" / "Table Gen"
+                for folder in (table_gen, table_gen / "Extra Outputs"):  # Extra Outputs: newer jobs
+                    found.extend(p for p in folder.glob("*JSON.json") if p.is_file())
         if found:
             return newest([p for p in found if _questionnaire_code(p) == code]) or newest(found)
     return None

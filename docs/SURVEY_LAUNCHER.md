@@ -7,7 +7,7 @@ remains inside each specialist application or pipeline module.
 | Workflow | Runs as | Working folder |
 |---|---|---|
 | Project Startup | launcher action | project root |
-| WinCross Table Generator | Table Gen app | `Job\Table Gen` |
+| WinCross Table Generator | launcher action (**Run Table Gen**): runs Table Gen's pipeline in the background on the newest final questionnaire DOCX and its PDF in `Job\Table Gen` (Project Startup puts them there), then shows a popup with **Open Folder** / **Open Tables**. `TABLES.autogen.txt` goes in `Job\Table Gen`; RAW, JSON, BANNERS, COVER and `Table Gen log.txt` go in `Job\Table Gen\Extra Outputs`. The Table Gen window (`survey_pipeline_gui.py`) still works on its own for several surveys at once. | `Job\Table Gen` |
 | Table Merger | Sheet Merge app (writes the Combined Demographics carry-over after a timeseries merge) | `Data` |
 | Sample Append | launcher dialog over `pipelines\table_merger\sample_append.py` | `Data` |
 | Open-End Coder | OE app (drafts first code lists through **Prepare Claude Review**) | `Data\Partial\Open Ends` or `Data\Partial\OEs` (created on launch) |
@@ -20,26 +20,42 @@ remains inside each specialist application or pipeline module.
 | Repository & Question Browser | full dashboard (`survey_platform_gui.py`) | project root |
 | Browser Workbench | `run_survey_browser.bat` | project root |
 
+While an app opened from the launcher is still open, a small figure in
+Normington blue runs at the right of the launcher's header, next to
+"Running: <app names>". The log notes each app as it closes. The frames are
+`pipelines\common\runner\runner_0..3.png`.
+
 ## Test runs
 
 Tick **Test run** under the survey to try the platform on a real job without
 touching its live folders. While it is on (it is remembered between sessions):
 
-- every app opened from the launcher saves to `Job\OG Clean\<survey id>pt`
-  (e.g. `NPA3887pt`), created when needed; inputs still come from the usual
-  folders. Apps show an amber "Test run" line and their save dialogs start in
-  the test folder;
-- Table Gen's output folder is the test folder;
+- every app opened from the launcher saves into the project's `PlatformTest`
+  folder, created when needed, in the same subfolder it would normally use:
+  `Job\Table Gen` becomes `PlatformTest\Job\Table Gen`, `Data\Merge` becomes
+  `PlatformTest\Data\Merge`, and so on. Inputs still come from the usual
+  folders, except Table Gen's outputs: once a test run has made them, later
+  steps use the `PlatformTest` copies (see below). Apps show an amber "Test run"
+  line and their save dialogs start in the matching test folder;
+- Run Table Gen writes to `PlatformTest\Job\Table Gen` (TABLES) and its
+  `Extra Outputs` (RAW, JSON, banners, cover). In a test run, Preliminary QC
+  checks those tables and that questionnaire (a finished `Job\NPA####.job` in
+  the live job still wins over generated tables), the Table Merger fills in
+  this wave's questionnaire from there, and the Open-End Coder reads question
+  wording from whichever of the test and live questionnaires is newer;
+- Table Gen's output folder is `PlatformTest\Job\Table Gen`;
 - the Table Merger writes the merge, its report (`compilingReports`) and the
-  archived earlier-wave copy (`surveyInput`) there, never overwrites the
-  primary file, and so never copies into `Data` (outside a test run those two
-  folders are always under `Data\Merge`, as for the automatic rerun);
-- the Open-End Coder keeps its session and coded CSV there, apart from real coding;
-- Auto Results saves the filled document there instead of beside the template;
-- Preliminary QC writes `QC\<timestamp>` there;
+  archived earlier-wave copy (`surveyInput`) under `PlatformTest\Data\Merge`.
+  It never overwrites the primary file (overwrite mode is switched off), and so
+  never copies into the live `Data`;
+- the Open-End Coder keeps its session and coded CSV in its usual OEs folder
+  inside `PlatformTest`, apart from real coding;
+- Auto Results saves the filled document to the template's folder inside `PlatformTest`;
+- Preliminary QC writes `PlatformTest\Job\QC\<timestamp>`;
 - Sample Weighting saves the weighted data, its report and the weighting setup
-  (`<data>_weighting.json`) there. A setup already saved beside the live data is
-  read as the starting point but never written to.
+  (`<data>_weighting.json`) to the data's folder inside `PlatformTest`. A setup
+  already saved beside the live data is read as the starting point but never
+  written to.
 
 TOMAS does not follow the switch yet. Sample Append and Project
 Startup always write to the project as usual.
@@ -105,7 +121,9 @@ Browse, then Add Files. Files are copied, never moved.
   exact matches), the same blocked columns, joins, row order and output, so
   the mapping set cannot drift. The previous merge input, trend file, its
   catalog and `timeseries_master.json` are first copied to
-  `Data\Merge\Backups\<date_time>`. If a trend file already existed, the new
+  `Data\Merge\Backups\<date_time>`. (Merges keep those two catalog files in
+  `Data\Merge\Catalog` and their run records in `Data\Merge\merge_runs`; an
+  older job's loose catalog files move into `Catalog` on its next merge.) If a trend file already existed, the new
   one keeps its column names and order: shared columns keep the old order, a
   column renamed by hand keeps its name when it is in the same position and
   the column count is unchanged, new columns go at the end, and missing ones
@@ -128,10 +146,11 @@ Browse, then Add Files. Files are copied, never moved.
 - **Day document**: adding a zip also creates a blank
   `Data\Partial\<questionnaire name> Day N.docx`
   (`NPA3887 Stelson PA-10 Track Week 2 Day 1.docx`). N is one past the highest
-  Day already in `Data\Partial`, with variants such as `Day 2 SB1` counted, so
-  each field day gets the next number. The manifest (`partial_days`) records
-  the date each Day was made, so adding data again the same day reuses that
-  day's document. Existing Day documents are never changed.
+  Day already in `Data\Partial` or recorded in the manifest (`partial_days`,
+  which also records the date each Day was made), with variants such as
+  `Day 2 SB1` counted. Every zip added gets the next Day, even a second one on
+  the same day: data comes once a day per job, and tests and demos add it more
+  often. Existing Day documents are never changed.
 
 Outlook attachments cannot be dragged straight in: Outlook sends them as
 virtual files rather than real ones. Instead, select the email in Outlook and

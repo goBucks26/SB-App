@@ -1229,8 +1229,8 @@ class AutoResultsGUI:
             stem = f"{match.group('prefix').rstrip()} FILLED"
         else:
             stem = f"{stem} FILLED"
-        # Beside the template, except in a test run (never into the live job folders).
-        folder = launch_paths.output_dir() if launch_paths.is_test_run() and launch_paths.output_dir() else p.parent
+        # Beside the template; in a test run, the same place inside PlatformTest.
+        folder = launch_paths.test_folder(p.parent)
         self.output_var.set(str(Path(folder) / f"{stem}{p.suffix}"))
 
     def run_click(self) -> None:

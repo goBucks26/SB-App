@@ -19,7 +19,8 @@ class LaunchPathTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.data = self.tmp / "Data" / "NPA9999ts.csv"
-        self.test_folder = self.tmp / "Job" / "OG Clean" / "NPA9999pt"
+        self.test_root = self.tmp / "PlatformTest"
+        self.test_folder = self.test_root / "Data"  # where the data sits, inside PlatformTest
         self.data.parent.mkdir(parents=True)
 
     def _env(self, test_run: bool) -> dict[str, str]:
@@ -28,6 +29,7 @@ class LaunchPathTests(unittest.TestCase):
             "SURVEY_PLATFORM_PROJECT_ROOT": str(self.tmp),
             "SURVEY_PLATFORM_OUTPUT_DIR": str(self.test_folder if test_run else self.data.parent),
             "SURVEY_PLATFORM_TEST_RUN": "1" if test_run else "",
+            "SURVEY_PLATFORM_TEST_DIR": str(self.test_root) if test_run else "",
         }
 
     def test_setup_sits_beside_the_data_outside_a_test_run(self):
@@ -38,8 +40,8 @@ class LaunchPathTests(unittest.TestCase):
     def test_test_run_saves_the_setup_in_the_test_folder_but_can_start_from_the_live_one(self):
         with mock.patch.dict(os.environ, self._env(test_run=True)):
             saved = gui._config_path_for(str(self.data))
-            self.assertEqual(saved, self.test_folder / "NPA9999ts_weighting.json")
-            self.assertTrue(self.test_folder.is_dir())  # created on demand by launch_paths.output_dir
+            self.assertEqual(saved, self.test_folder.resolve() / "NPA9999ts_weighting.json")
+            self.assertTrue(self.test_folder.is_dir())  # created on demand by launch_paths.test_folder
             self.assertEqual(
                 gui._setup_paths_to_read(str(self.data)),
                 [saved, self.data.parent / "NPA9999ts_weighting.json"],
@@ -47,7 +49,7 @@ class LaunchPathTests(unittest.TestCase):
 
     def test_save_dialog_starts_in_the_test_folder_during_a_test_run(self):
         with mock.patch.dict(os.environ, self._env(test_run=True)):
-            self.assertEqual(gui.launch_paths.save_dir(gui.APP, str(self.data)), str(self.test_folder))
+            self.assertEqual(gui.launch_paths.save_dir(gui.APP, str(self.data)), str(self.test_folder.resolve()))
 
     def test_typed_save_names_get_a_data_extension(self):
         self.assertEqual(gui._with_data_extension(Path("out"), "CSV").name, "out.csv")

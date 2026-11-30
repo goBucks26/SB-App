@@ -113,9 +113,10 @@ def partial_day_document(context: ProjectContext, today: date | None = None) -> 
     """Today's 'Data\\Partial\\<questionnaire name> Day N.docx'; returns (path, created).
 
     N is one past the highest Day already in Data\\Partial (variants such as
-    'Day 2 SB1' count), so each field day gets the next number. The project
-    manifest records which date each Day was made for, so adding data again
-    the same day reuses that day's document instead of making Day N+1.
+    'Day 2 SB1' count) or recorded in the project manifest, so every data zip
+    added gets the next number, even a second one on the same day (data comes
+    once a day per job; testing and demos add it more often). The manifest
+    records the date each Day was made.
     """
     from docx import Document
 
@@ -127,12 +128,6 @@ def partial_day_document(context: ProjectContext, today: date | None = None) -> 
     base = questionnaire_base_name(source.stem, context.survey_id) if source else context.survey_id
     manifest = load_manifest(context)
     days = manifest.setdefault("partial_days", {})
-    for number, made_on in days.items():
-        if made_on == today.isoformat():
-            path = partial / f"{base} Day {number}.docx"
-            if path.exists():
-                return path, False
-
     pattern = re.compile(rf"^{re.escape(base)} Day (\d+)\b", re.IGNORECASE)
     on_disk = [int(m.group(1)) for p in partial.glob("*.docx") if (m := pattern.match(p.stem))]
     number = max([*on_disk, *(int(n) for n in days if n.isdigit())], default=0) + 1
@@ -532,8 +527,8 @@ class DataIntakeDialog(tk.Toplevel):
             if target.key == "zip" and outcome != "exists":
                 message += "\n" + self._unzip(destination)
                 day_doc, created = partial_day_document(self.context)
-                self.log(f"Partial: {'created' if created else 'today is already'} Data\\Partial\\{day_doc.name}")
-                message += f"\n{'Created' if created else 'Today:'} {day_doc.name}"
+                self.log(f"Partial: {'created' if created else 'already there:'} Data\\Partial\\{day_doc.name}")
+                message += f"\n{'Created' if created else 'Already there:'} {day_doc.name}"
             self.labels[target.key].set(message)
             self.chosen[target.key] = None
 

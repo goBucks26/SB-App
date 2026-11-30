@@ -395,13 +395,17 @@ class SurveyLauncherTests(unittest.TestCase):
         day1, created = data_intake.partial_day_document(context, date(2026, 10, 20))
         self.assertEqual((day1, created), (partial / f"{base} Day 1.docx", True))
         again, created = data_intake.partial_day_document(context, date(2026, 10, 20))
-        self.assertEqual((again, created), (day1, False))  # same day: no Day 2
+        self.assertEqual((again, created), (partial / f"{base} Day 2.docx", True))  # same day: still the next Day
 
-        (partial / f"{base} Day 2 SB1.docx").write_bytes(b"made by hand")  # variants count
-        day3, created = data_intake.partial_day_document(context, date(2026, 10, 21))
-        self.assertEqual((day3, created), (partial / f"{base} Day 3.docx", True))
-        self.assertEqual("".join(p.text for p in Document(str(day3)).paragraphs), "")
-        self.assertEqual((partial / f"{base} Day 2 SB1.docx").read_bytes(), b"made by hand")
+        (partial / f"{base} Day 3 SB1.docx").write_bytes(b"made by hand")  # variants count
+        day4, created = data_intake.partial_day_document(context, date(2026, 10, 21))
+        self.assertEqual((day4, created), (partial / f"{base} Day 4.docx", True))
+        self.assertEqual("".join(p.text for p in Document(str(day4)).paragraphs), "")
+        self.assertEqual((partial / f"{base} Day 3 SB1.docx").read_bytes(), b"made by hand")
+
+        day4.unlink()  # deleted by hand: the manifest still has Day 4, so its number is not reused
+        day5, _created = data_intake.partial_day_document(context, date(2026, 10, 22))
+        self.assertEqual(day5.name, f"{base} Day 5.docx")
 
     def _first_merge(self, data: Path) -> None:
         """Run one real merge the way the Table Merger window does, leaving a merge_runs record."""
@@ -878,7 +882,9 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(command[command.index("--project-root") + 1], str(project_root))
         self.assertEqual(command[command.index("--work-dir") + 1], str(work_dir))
 
-    def test_wincross_command_passes_shared_context(self) -> None:
+    def test_tool_command_passes_shared_context(self) -> None:
+        from dataclasses import replace
+
         case = self._case_dir()
         project_root = case / "NPA9995 Project"
         qst = project_root / "Qst"
@@ -888,7 +894,12 @@ class SurveyLauncherTests(unittest.TestCase):
         entry.parent.mkdir(parents=True)
         entry.write_text("", encoding="utf-8")
         context = core.ProjectContext.from_values("9995", project_root)
-        tool = core.TOOL_BY_KEY["wincross"]
+        # Table Gen now runs inside the launcher; a windowed tool taking the launch
+        # context (as the Table Gen window once did) still gets it on its command line.
+        tool = replace(
+            core.TOOL_BY_KEY["wincross"], internal_action="", accepts_launch_context=True,
+            entry_candidates=(("pipelines", "wincross_table_generator", "survey_pipeline_gui.py"),),
+        )
         core.run_project_startup(context)
         work_dir = context.ensure_work_dir(tool)
 
@@ -1017,20 +1028,177 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(result.check.docx_status, "no_final_docx")
         self.assertEqual(core.run_project_startup(context).created_directories, ())
 
-    def test_test_run_sends_outputs_to_the_og_clean_test_folder(self) -> None:
+    def test_header_runner_runs_while_an_opened_app_is_open(self) -> None:
+        from types import SimpleNamespace
+
+        from survey_ops_lite import SurveyLauncherApp
+
+        class Process:
+            def __init__(self) -> None:
+                self.code = None
+
+            def poll(self):
+                return self.code
+
+        class Runner:
+            text = ""
+
+            def start(self, text: str = "") -> None:
+                self.text = text
+
+            def stop(self) -> None:
+                self.text = ""
+
+        scheduled: list[object] = []
+        root = SimpleNamespace(after=lambda _ms, callback: scheduled.append(callback) or "job",
+                               after_cancel=lambda _job: None)
+        logged: list[str] = []
+        merger, weighting = Process(), Process()
+        app = SimpleNamespace(root=root, runner=Runner(), log=logged.append, _watch_job=None,
+                              TOOL_WATCH_MS=500, running_tools=[("Table Merger", merger), ("Weighting", weighting)])
+        app.running_tools_text = lambda: SurveyLauncherApp.running_tools_text(app)
+        app._watch_tools = lambda: SurveyLauncherApp._watch_tools(app)
+
+        SurveyLauncherApp._watch_tools(app)
+        self.assertEqual(app.runner.text, "Running: Table Merger, Weighting")
+        self.assertEqual(len(scheduled), 1)  # checks again shortly
+
+        merger.code = 0
+        SurveyLauncherApp._watch_tools(app)
+        self.assertEqual(app.runner.text, "Running: Weighting")
+        self.assertEqual(logged, ["Table Merger closed."])
+
+        weighting.code = 0
+        SurveyLauncherApp._watch_tools(app)
+        self.assertEqual(app.runner.text, "")  # stopped once nothing is open
+        self.assertIsNone(app._watch_job)
+        self.assertEqual(len(scheduled), 2)  # no more checks
+
+    def _table_gen_job(self) -> tuple[core.ProjectContext, Path]:
+        project_root = self._case_dir() / "NPA9988 Project"
+        table_gen = project_root / "Job" / "Table Gen"
+        table_gen.mkdir(parents=True)
+        return core.ProjectContext.from_values("9988", project_root), table_gen
+
+    def test_table_gen_runs_on_the_final_questionnaire_with_extras_in_their_own_folder(self) -> None:
+        context, table_gen = self._table_gen_job()
+        with self.assertRaisesRegex(FileNotFoundError, "Project Startup"):
+            core.plan_table_gen(context)  # no final questionnaire yet
+        for name in ("NPA9988 Draft 2.docx", "NPA9988 Final.docx", "~$A9988 Final.docx"):
+            (table_gen / name).write_bytes(b"d")
+        with self.assertRaisesRegex(FileNotFoundError, "no PDF"):
+            core.plan_table_gen(context)
+        (table_gen / "NPA9988 Final.pdf").write_bytes(b"p")
+
+        run = core.plan_table_gen(context)
+        extra = table_gen / "Extra Outputs"
+        self.assertEqual(run.docx, table_gen / "NPA9988 Final.docx")
+        self.assertEqual(run.tables, table_gen / "NPA9988 FinalTABLES.autogen.txt")
+        self.assertEqual(run.output_dir, table_gen)
+        self.assertEqual(
+            [run.raw, run.json, run.banners, run.cover, run.log],
+            [extra / "NPA9988 FinalRAW.txt", extra / "NPA9988 FinalJSON.json",
+             extra / "NPA9988 FinalBANNERS.autogen.txt", extra / "NPA9988 FinalCOVER.autogen.docx",
+             extra / "Table Gen log.txt"],
+        )
+        args = run.arguments()
+        self.assertEqual(args[args.index("--json-out") + 1], str(run.json))
+        self.assertIn("--ignore-config", args)
+
+        test_run = core.plan_table_gen(context, test_run=True)
+        self.assertEqual(test_run.docx, run.docx)  # inputs from the live folder
+        self.assertEqual(test_run.tables, context.project_root / "PlatformTest" / "Job" / "Table Gen" / run.tables.name)
+        self.assertEqual(test_run.json.parent, context.project_root / "PlatformTest" / "Job" / "Table Gen" / "Extra Outputs")
+
+    def test_run_table_gen_runs_the_pipeline_without_a_window_and_keeps_a_log(self) -> None:
+        context, table_gen = self._table_gen_job()
+        (table_gen / "NPA9988 Final.docx").write_bytes(b"d")
+        (table_gen / "NPA9988 Final.pdf").write_bytes(b"p")
+        run = core.plan_table_gen(context)
+        fake_app = self._case_dir() / "app"
+        wrapper = fake_app / "pipelines" / "wincross_table_generator" / "unified_pipeline.py"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text("", encoding="utf-8")
+
+        def finished(command, **kwargs):
+            run.tables.write_text("tables", encoding="utf-8")
+            return core.subprocess.CompletedProcess(command, 0, stdout="[pipeline] done\n")
+
+        with patch.object(core.subprocess, "run", side_effect=finished) as called:
+            code, output = core.run_table_gen(run, app_root=fake_app)
+        command = called.call_args.args[0]
+        self.assertEqual(command[-len(run.arguments()):], run.arguments())
+        self.assertIn(str(wrapper), command)
+        self.assertEqual((code, output), (0, "[pipeline] done\n"))
+        self.assertIn("[pipeline] done", run.log.read_text(encoding="utf-8"))
+
+        run.tables.unlink()
+        with patch.object(core.subprocess, "run",
+                          return_value=core.subprocess.CompletedProcess([], 0, stdout="")):
+            code, output = core.run_table_gen(run, app_root=fake_app)
+        self.assertEqual(code, 1)  # a clean exit without the tables file is a failure
+        self.assertIn("not written", output)
+
+    def test_test_run_qc_checks_the_test_table_gen_outputs(self) -> None:
+        context, table_gen = self._table_gen_job()
+        (table_gen / "Extra Outputs").mkdir()
+        live_tables = table_gen / "NPA9988 FinalTABLES.autogen.txt"
+        live_json = table_gen / "Extra Outputs" / "NPA9988 FinalJSON.json"
+        live_tables.write_text("t", encoding="utf-8")
+        live_json.write_text("{}", encoding="utf-8")
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "pipelines" / "qc_checker"))
+        import prelim_qc
+
+        live = prelim_qc.find_inputs(context.project_root, context.survey_id)
+        # No test Table Gen run yet: the live files.
+        self.assertEqual(core.prefer_test_table_gen(context, live, prelim_qc.find_inputs), live)
+
+        test_gen = context.project_root / "PlatformTest" / "Job" / "Table Gen"
+        (test_gen / "Extra Outputs").mkdir(parents=True)
+        test_tables = test_gen / live_tables.name
+        test_json = test_gen / "Extra Outputs" / live_json.name
+        test_tables.write_text("t", encoding="utf-8")
+        test_json.write_text("{}", encoding="utf-8")
+        chosen = core.prefer_test_table_gen(context, live, prelim_qc.find_inputs)
+        self.assertEqual((chosen.tables_path, chosen.questionnaire_json), (test_tables, test_json))
+        self.assertEqual(chosen.data_path, live.data_path)
+
+        finished = context.project_root / "Job" / "NPA9988.job"  # a hand-finished job file still wins
+        finished.write_text("j", encoding="utf-8")
+        live = prelim_qc.find_inputs(context.project_root, context.survey_id)
+        chosen = core.prefer_test_table_gen(context, live, prelim_qc.find_inputs)
+        self.assertEqual((chosen.tables_path, chosen.questionnaire_json), (finished, test_json))
+
+    def test_questionnaire_json_is_found_in_table_gen_extra_outputs(self) -> None:
+        context, table_gen = self._table_gen_job()
+        self.assertEqual(core.table_gen_folders(table_gen), [table_gen])
+        extra = table_gen / "Extra Outputs"
+        extra.mkdir()
+        (extra / "NPA9988 FinalJSON.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(core.table_gen_folders(table_gen), [table_gen, extra])
+        self.assertEqual(core.table_gen_folders(None), [])
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "pipelines" / "qc_checker"))
+        import prelim_qc
+
+        inputs = prelim_qc.find_inputs(context.project_root, context.survey_id)
+        self.assertEqual(inputs.questionnaire_json, extra / "NPA9988 FinalJSON.json")
+
+    def test_test_run_sends_outputs_to_the_platform_test_folder(self) -> None:
         case = self._case_dir()
         project_root = case / "NPA9989 Project"
         project_root.mkdir()
         fake_app = case / "app"
-        for parts in (("table_merger", "sheetMerging_GUI.py"), ("wincross_table_generator", "survey_pipeline_gui.py")):
+        for parts in (("table_merger", "sheetMerging_GUI.py"),):
             entry = fake_app / "pipelines" / parts[0] / parts[1]
             entry.parent.mkdir(parents=True)
             entry.write_text("", encoding="utf-8")
         context = core.ProjectContext.from_values("9989", project_root)
         core.run_project_startup(context)
-        expected = project_root / "Job" / "OG Clean" / "NPA9989pt"
-        self.assertEqual(core.test_output_dir(context, create=False), expected)
-        self.assertFalse(expected.exists())
+        test_root = project_root / "PlatformTest"
+        self.assertEqual(core.test_output_dir(context, create=False), test_root)
+        self.assertFalse(test_root.exists())
+        expected = test_root / "Data"  # the merger's usual folder, inside PlatformTest
 
         with patch.object(core.subprocess, "Popen") as popen:
             _process, work_dir, _command = core.launch_tool(
@@ -1039,13 +1207,12 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(work_dir, project_root / "Data")  # inputs still come from Data
         self.assertEqual(env["SURVEY_PLATFORM_OUTPUT_DIR"], str(expected))
         self.assertEqual(env["SURVEY_PLATFORM_TEST_RUN"], "1")
+        self.assertEqual(env["SURVEY_PLATFORM_TEST_DIR"], str(test_root))
         self.assertTrue(expected.is_dir())
 
-        with patch.object(core.subprocess, "Popen") as popen:
-            _process, work_dir, command = core.launch_tool(
-                context, core.TOOL_BY_KEY["wincross"], app_root=fake_app, test_run=True)
-        self.assertEqual(work_dir, expected)  # Table Gen writes into its work folder
-        self.assertEqual(command[command.index("--work-dir") + 1], str(expected))
+        table_gen = test_root / "Job" / "Table Gen"
+        self.assertEqual(core.mirror_in_test_dir(context, project_root / "Job" / "Table Gen"), table_gen)
+        self.assertEqual(core.mirror_in_test_dir(context, table_gen), table_gen)  # already inside
 
         with patch.object(core.subprocess, "Popen") as popen:
             core.launch_tool(context, core.TOOL_BY_KEY["table_merger"], app_root=fake_app)

@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from survey_launcher_core import (
     inspect_project_startup,
     load_launcher_settings,
     normalize_survey_id,
+    plan_table_gen,
     record_tool_launch,
     remember_project,
     remembered_append_columns,
@@ -33,6 +35,7 @@ from survey_launcher_core import (
     run_prelim_qc,
     run_project_startup,
     run_sample_append,
+    run_table_gen,
     save_launcher_settings,
     stale_packaged_apps,
     launch_tool,
@@ -48,7 +51,33 @@ ACTION_BUTTON_LABELS = {
     "project_startup": "Run Startup",
     "sample_append": "Append...",
     "prelim_qc": "Run QC",
+    "table_gen": "Run Table Gen",
 }
+
+
+class BackgroundJob:
+    """Launcher work on a worker thread, watched like an app's process: poll() is
+    None while it runs, then 0 (finished) or 1 (raised). quiet: the header's
+    runner shows it, but no "closed" line is logged."""
+
+    quiet = True
+
+    def __init__(self, work) -> None:
+        self.result = None
+        self.error: BaseException | None = None
+        self.thread = threading.Thread(target=self._run, args=(work,), daemon=True)
+        self.thread.start()
+
+    def _run(self, work) -> None:
+        try:
+            self.result = work()
+        except BaseException as exc:  # reported on the launcher's thread
+            self.error = exc
+
+    def poll(self) -> int | None:
+        if self.thread.is_alive():
+            return None
+        return 1 if self.error is not None else 0
 
 
 def open_path(path: Path) -> None:
@@ -111,6 +140,8 @@ class SurveyLauncherApp:
         self.status_items: dict[str, StatusItem] = {}
         self.test_run_var = tk.BooleanVar(value=bool(self.settings.get("test_run", False)))
         self.test_run_note_var = tk.StringVar(value="")
+        self.running_tools: list[tuple[str, Any]] = []  # (label, process) opened from here and still open
+        self._watch_job: str | None = None
 
         self._build_ui()
         self._refresh_recent_projects()
@@ -130,7 +161,8 @@ class SurveyLauncherApp:
         self.root.minsize(780, 760)
         brand.apply_theme(self.root)
         brand.set_app_icon(self.root, "launcher")
-        brand.add_header(self.root, "Survey Launcher", "Pick a survey, then run each step of the job from here")
+        header = brand.add_header(self.root, "Survey Launcher", "Pick a survey, then run each step of the job from here")
+        self.runner = brand.Runner(header)  # runs while an app opened from here is still open
 
         shell = ttk.Frame(self.root, padding=12)
         shell.pack(fill=tk.BOTH, expand=True)
@@ -237,9 +269,11 @@ class SurveyLauncherApp:
             return
         if self.context is not None:
             target = test_output_dir(self.context, create=False)
-            self.test_run_note_var.set(f"Outputs go to {self.context.relative_display(target)} (created when needed)")
+            self.test_run_note_var.set(
+                f"Outputs go to {self.context.relative_display(target)}, in the usual subfolders (created when needed)"
+            )
         else:
-            self.test_run_note_var.set(r"Outputs go to Job\OG Clean\<survey id>pt once a project is selected")
+            self.test_run_note_var.set(r"Outputs go to the project's PlatformTest folder once a project is selected")
         self.test_run_label.configure(bg="#fef3c7", fg="#92400e")
         self.root.title("Survey Launcher - TEST RUN")
 
@@ -445,10 +479,13 @@ class SurveyLauncherApp:
         if tool.internal_action == "prelim_qc":
             self.run_prelim_qc(context)
             return
+        if tool.internal_action == "table_gen":
+            self.run_table_gen(context, tool)
+            return
         if tool.key == "table_merger" and not self.test_run_var.get():
             self._seed_first_merge(context)
         try:
-            _process, work_dir, _command = launch_tool(
+            process, work_dir, _command = launch_tool(
                 context, tool, app_root=self.app_root, test_run=bool(self.test_run_var.get()),
             )
         except Exception as exc:
@@ -458,8 +495,10 @@ class SurveyLauncherApp:
         self._refresh_recent_projects()
         self._refresh_tools()
         self.status_var.set(f"Opened {tool.label}")
+        self.running_tools.append((tool.label, process))
+        self._watch_tools()
         self.log(f"Opened {tool.label} in {work_dir}"
-                 + (f" (test run: outputs to {test_output_dir(context, create=False)})" if self.test_run_var.get() else ""))
+                 + (f" (test run: outputs under {test_output_dir(context, create=False)})" if self.test_run_var.get() else ""))
 
     def _seed_first_merge(self, context: ProjectContext) -> None:
         """Before the first trend merge, stage this wave's data and questionnaire file in Data\\Merge."""
@@ -576,6 +615,80 @@ class SurveyLauncherApp:
         except Exception:
             pass
 
+    TABLE_GEN_POLL_MS = 300
+
+    def run_table_gen(self, context: ProjectContext, tool: ToolSpec) -> None:
+        """Run Table Gen on the job's final questionnaire in the background (no
+        Table Gen window); a popup says when it is done, with the way to its output."""
+        if any(label == tool.label for label, _process in self.running_tools):
+            messagebox.showinfo("Table Gen", "Table Gen is already running for this job.")
+            return
+        try:
+            run = plan_table_gen(context, test_run=bool(self.test_run_var.get()))
+        except Exception as exc:
+            messagebox.showerror("Table Gen", str(exc))
+            return
+        self.log(f"Table Gen: running on {run.docx.name}. Tables go to {run.output_dir}")
+        self.status_var.set("Running Table Gen...")
+        job = BackgroundJob(lambda: run_table_gen(run, app_root=self.app_root))
+        self.running_tools.append((tool.label, job))
+        self._watch_tools()
+        self._await_table_gen(context, tool, run, job)
+
+    def _await_table_gen(self, context: ProjectContext, tool: ToolSpec, run, job: BackgroundJob) -> None:
+        if job.poll() is None:
+            self.root.after(self.TABLE_GEN_POLL_MS, lambda: self._await_table_gen(context, tool, run, job))
+            return
+        code, output = job.result if job.error is None else (1, str(job.error))
+        record_tool_launch(context, tool, run.output_dir)
+        self.settings = remember_project(context, settings_path=self.settings_path)
+        self._refresh_tools()
+        if code == 0:
+            self.status_var.set("Table Gen finished")
+            self.log(f"Table Gen finished: {run.tables.name}. Other outputs in {run.raw.parent.name}.")
+            self._result_dialog(
+                "Table Gen",
+                f"Tables generated:\n{run.tables.name}\n\nRAW, JSON, banners and cover are in "
+                f"{run.raw.parent.name}.\nFolder: {run.output_dir}",
+                [("Open Folder", lambda: open_path(run.output_dir)), ("Open Tables", lambda: open_path(run.tables))],
+            )
+            return
+        tail = "\n".join(output.strip().splitlines()[-12:]) or "No output."
+        self.status_var.set("Table Gen failed")
+        self.log(f"Table Gen failed. Log: {run.log}")
+        buttons = [("Open Log", lambda: open_path(run.log))] if run.log.is_file() else []
+        self._result_dialog("Table Gen failed", f"Table Gen did not finish:\n\n{tail}", buttons, error=True)
+
+    def _result_dialog(self, title: str, message: str, buttons, *, error: bool = False) -> tk.Toplevel:
+        """A small popup: the message, a button per (label, action), and Close."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill=tk.BOTH, expand=True)
+        tk.Label(frame, text=message, justify=tk.LEFT, anchor="w", wraplength=520,
+                 foreground="#b91c1c" if error else brand.INK, background=brand.BACKGROUND,
+                 font=(brand.FONT, 9)).pack(fill=tk.X)
+        row = ttk.Frame(frame)
+        row.pack(fill=tk.X, pady=(12, 0))
+
+        def run_and_close(action) -> None:
+            dialog.destroy()
+            try:
+                action()
+            except Exception as exc:
+                messagebox.showerror(title, str(exc))
+
+        for index, (label, action) in enumerate(buttons):
+            ttk.Button(row, text=label, style="Accent.TButton" if index == 0 else "TButton",
+                       command=lambda action=action: run_and_close(action)).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row, text="Close", command=dialog.destroy).pack(side=tk.RIGHT)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.lift()
+        dialog.focus_set()
+        return dialog
+
     def open_sample_append(self, context: ProjectContext) -> None:
         dialog = tk.Toplevel(self.root)
         dialog.title(f"Sample Append - {context.survey_id}")
@@ -680,7 +793,35 @@ class SurveyLauncherApp:
         except Exception as exc:
             messagebox.showerror("Survey Launcher", str(exc))
 
+    TOOL_WATCH_MS = 500
+
+    def running_tools_text(self) -> str:
+        """'Running: Table Merger' (or 'Running: Table Merger, Weighting'), or ''."""
+        labels = list(dict.fromkeys(label for label, _process in self.running_tools))
+        return f"Running: {', '.join(labels)}" if labels else ""
+
+    def _watch_tools(self) -> None:
+        """Keep the header's runner going while any app opened from here is open."""
+        if self._watch_job is not None:
+            self.root.after_cancel(self._watch_job)
+            self._watch_job = None
+        still_open = []
+        for label, process in self.running_tools:
+            if process.poll() is None:
+                still_open.append((label, process))
+            elif not getattr(process, "quiet", False):
+                self.log(f"{label} closed.")
+        self.running_tools = still_open
+        if still_open:
+            self.runner.start(self.running_tools_text())
+            self._watch_job = self.root.after(self.TOOL_WATCH_MS, self._watch_tools)
+        else:
+            self.runner.stop()
+
     def on_close(self) -> None:
+        if self._watch_job is not None:
+            self.root.after_cancel(self._watch_job)
+        self.runner.stop()
         self.settings["window_geometry"] = self.root.winfo_geometry()
         save_launcher_settings(self.settings, self.settings_path)
         self.root.destroy()

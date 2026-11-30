@@ -61,11 +61,12 @@ class SurveyPipelineGuiTests(unittest.TestCase):
 
         self.assertEqual(len(jobs), 1)
         job = jobs[0]
-        self.assertEqual(job.raw_out, output / "NPA9999 FinalRAW.txt")
-        self.assertEqual(job.json_out, output / "NPA9999 FinalJSON.json")
+        extra = output / "Extra Outputs"  # everything but TABLES
+        self.assertEqual(job.raw_out, extra / "NPA9999 FinalRAW.txt")
+        self.assertEqual(job.json_out, extra / "NPA9999 FinalJSON.json")
         self.assertEqual(job.tables_out, output / "NPA9999 FinalTABLES.autogen.txt")
-        self.assertEqual(job.banners_out, output / "NPA9999 FinalBANNERS.autogen.txt")
-        self.assertEqual(job.cover_out, output / "NPA9999 FinalCOVER.autogen.docx")
+        self.assertEqual(job.banners_out, extra / "NPA9999 FinalBANNERS.autogen.txt")
+        self.assertEqual(job.cover_out, extra / "NPA9999 FinalCOVER.autogen.docx")
 
     def test_discovery_keeps_legacy_adjacent_outputs_by_default(self) -> None:
         case = self._case_dir()

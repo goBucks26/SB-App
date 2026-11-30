@@ -22,7 +22,8 @@ class LaunchPathsTests(unittest.TestCase):
         self.folder = TMP_ROOT / uuid.uuid4().hex
         self.project = self.folder / "NPA9999 Project"
         self.data = self.project / "Data"
-        self.test_folder = self.project / "Job" / "OG Clean" / "NPA9999pt"
+        self.test_root = self.project / "PlatformTest"
+        self.test_folder = self.test_root / "Data"  # the app's work folder, inside PlatformTest
         self.data.mkdir(parents=True)
         self.settings = self.folder / "remembered.json"
         self.addCleanup(shutil.rmtree, self.folder, True)
@@ -34,6 +35,7 @@ class LaunchPathsTests(unittest.TestCase):
             "SURVEY_PLATFORM_SURVEY_ID": "NPA9999",
             "SURVEY_PLATFORM_OUTPUT_DIR": str(self.test_folder if test_run else self.data),
             "SURVEY_PLATFORM_TEST_RUN": "1" if test_run else "",
+            "SURVEY_PLATFORM_TEST_DIR": str(self.test_root) if test_run else "",
         }
         return mock.patch.dict(os.environ, values)
 
@@ -45,7 +47,20 @@ class LaunchPathsTests(unittest.TestCase):
         with self.env(test_run=True):
             self.assertEqual(launch_paths.output_dir(), self.test_folder.resolve())
             self.assertTrue(self.test_folder.is_dir())  # created when needed
-            self.assertIn("NPA9999pt", launch_paths.test_run_note())
+            self.assertIn("PlatformTest", launch_paths.test_run_note())
+
+    def test_test_folder_mirrors_the_usual_folder_inside_platform_test(self):
+        merge = self.data / "Merge"
+        with self.env(test_run=False):
+            self.assertEqual(launch_paths.test_folder(merge), merge)  # unchanged outside a test run
+        with self.env(test_run=True):
+            mirrored = launch_paths.test_folder(merge)
+            self.assertEqual(mirrored, self.test_root.resolve() / "Data" / "Merge")
+            self.assertTrue(mirrored.is_dir())
+            self.assertEqual(launch_paths.test_folder(mirrored), mirrored)  # already inside
+            # Outside the project: the app's own test output folder.
+            self.assertEqual(launch_paths.test_folder(self.folder / "elsewhere"), self.test_folder.resolve())
+            self.assertFalse(merge.exists())  # nothing created in the live project
 
     def test_save_dialogs_start_in_the_test_folder_during_a_test_run(self):
         elsewhere = self.folder / "elsewhere"
@@ -53,6 +68,9 @@ class LaunchPathsTests(unittest.TestCase):
         with self.env(test_run=True):
             self.assertEqual(launch_paths.save_dir("app", str(elsewhere / "x.csv"), settings_path=self.settings),
                              str(self.test_folder.resolve()))
+            self.assertEqual(launch_paths.save_dir("app", str(self.data / "Merge" / "x.csv"), settings_path=self.settings),
+                             str(self.test_root.resolve() / "Data" / "Merge"))
+            self.assertEqual(launch_paths.save_dir("app", settings_path=self.settings), str(self.test_folder.resolve()))
         with self.env(test_run=False):
             self.assertEqual(launch_paths.save_dir("app", str(elsewhere / "x.csv"), settings_path=self.settings),
                              str(elsewhere.resolve()))

@@ -4,10 +4,11 @@
 The launcher passes the project in environment variables:
 
 - SURVEY_PLATFORM_WORK_DIR / _PROJECT_ROOT / _SURVEY_ID: where the app works;
-- SURVEY_PLATFORM_OUTPUT_DIR: where outputs go (the work folder, or the
-  project's Job/OG Clean/<id>pt folder when the launcher's Test run switch
-  is on);
-- SURVEY_PLATFORM_TEST_RUN: "1" during a test run.
+- SURVEY_PLATFORM_OUTPUT_DIR: where outputs go (the work folder, or the same
+  folder inside the project's PlatformTest folder when the launcher's Test
+  run switch is on: Data\\Merge becomes PlatformTest\\Data\\Merge);
+- SURVEY_PLATFORM_TEST_RUN: "1" during a test run;
+- SURVEY_PLATFORM_TEST_DIR: the PlatformTest folder during a test run.
 
 Apps also remember the folders a user last picked, per project and per app,
 so a dialog opens where the user was last time.
@@ -61,12 +62,51 @@ def output_dir() -> Path | None:
     return work_dir()
 
 
+def test_dir() -> Path | None:
+    """The project's PlatformTest folder during a test run, else None."""
+    if not is_test_run():
+        return None
+    raw = os.environ.get("SURVEY_PLATFORM_TEST_DIR", "").strip()
+    return Path(raw).expanduser().resolve(strict=False) if raw else None
+
+
+def test_folder(folder: str | os.PathLike[str]) -> Path:
+    """Where a test run writes what would normally go in ``folder``: the same
+    place inside PlatformTest (created if needed). Outside a test run, ``folder``
+    itself. A folder outside the project maps to this app's test output folder."""
+    path = Path(folder)
+    if not is_test_run():
+        return path
+    root = test_dir()
+    if root is None:  # an older launcher: no PlatformTest folder given
+        return output_dir() or path
+    project = project_root()
+    target: Path | None = None
+    resolved = path.expanduser().resolve(strict=False)
+    try:
+        resolved.relative_to(root)
+        target = resolved  # already inside the test folder
+    except ValueError:
+        if project is not None:
+            try:
+                target = root / resolved.relative_to(project)
+            except ValueError:
+                target = None
+    if target is None:
+        target = output_dir() or root
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return target
+
+
 def test_run_note() -> str:
     """One line for a banner, or "" outside a test run."""
     if not is_test_run():
         return ""
-    target = output_dir()
-    return f"Test run: outputs go to {target}" if target else "Test run"
+    target = test_dir() or output_dir()
+    return f"Test run: outputs go under {target}, in the usual subfolders" if target else "Test run"
 
 
 def _folder_of(value: str | os.PathLike[str] | None) -> Path | None:
@@ -135,10 +175,15 @@ def input_dir(app: str, slot: str, current: str = "", *, settings_path: Path | N
 
 
 def save_dir(app: str, current: str = "", *, settings_path: Path | None = None) -> str | None:
-    """Start folder for a save dialog. During a test run always the test
-    folder; otherwise the current entry, the folder last saved to, or the
-    output folder."""
+    """Start folder for a save dialog. During a test run the test copy of the
+    current entry's folder (else the app's test output folder); otherwise the
+    current entry, the folder last saved to, or the output folder."""
     if is_test_run() and output_dir() is not None:
+        text = str(current or "").strip()
+        if text:
+            entry = Path(text).expanduser()
+            folder = entry if entry.is_dir() else entry.parent
+            return str(test_folder(folder))
         return str(output_dir())
     for candidate in (_folder_of(current), remembered_dir(app, "output", settings_path=settings_path), output_dir()):
         if candidate is not None:

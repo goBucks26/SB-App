@@ -127,8 +127,9 @@ def apply_theme(root) -> None:
     style.configure("BrandSubtitle.TLabel", background=WHITE, foreground=GREY, font=(FONT, 9))
 
 
-def add_header(parent, title: str, subtitle: str = "") -> None:
-    """Pack a white strip at the top: logo, title, subtitle, and a blue rule under it."""
+def add_header(parent, title: str, subtitle: str = ""):
+    """Pack a white strip at the top: logo, title, subtitle, and a blue rule under it.
+    Returns the strip, so a window can add to its right-hand side (e.g. a Runner)."""
     import tkinter as tk
     from tkinter import ttk
 
@@ -149,3 +150,70 @@ def add_header(parent, title: str, subtitle: str = "") -> None:
     if subtitle:
         ttk.Label(words, text=subtitle, style="BrandSubtitle.TLabel").pack(anchor="w")
     tk.Frame(parent, height=2, background=DEEP_BLUE).pack(side=tk.TOP, fill=tk.X)
+    return strip
+
+
+# A running figure in Normington blue, made from a black GIF (4 frames, 70 ms each).
+RUNNER_FRAMES = tuple(f"runner/runner_{index}.png" for index in range(4))
+RUNNER_FRAME_MS = 70
+
+
+class Runner:
+    """The running figure on the right of a header, with a line of text beside it.
+
+    It keeps its space while idle, so the header does not jump when it starts:
+
+        runner = brand.Runner(brand.add_header(root, "Survey Launcher"))
+        runner.start("Running: Table Merger")
+        runner.stop()
+    """
+
+    def __init__(self, strip, background: str = WHITE) -> None:
+        import tkinter as tk
+
+        self._tk = tk
+        self.images = []
+        for name in RUNNER_FRAMES:
+            path = _asset(name)
+            try:
+                self.images.append(tk.PhotoImage(master=strip, file=str(path)))
+            except (tk.TclError, TypeError):  # a frame is missing: show the text alone
+                self.images = []
+                break
+        size = (self.images[0].width(), self.images[0].height()) if self.images else (1, 1)
+        self.blank = tk.PhotoImage(master=strip, width=size[0], height=size[1])
+        self.frame = tk.Frame(strip, background=background)
+        self.frame.pack(side=tk.RIGHT, padx=(14, 0))
+        self.text = tk.Label(self.frame, background=background, foreground=BLUE, font=(FONT, 9, "bold"))
+        self.text.pack(side=tk.LEFT, padx=(0, 6))
+        self.picture = tk.Label(self.frame, image=self.blank, background=background, borderwidth=0)
+        self.picture.pack(side=tk.LEFT)
+        self.index = 0
+        self._job = None
+
+    @property
+    def running(self) -> bool:
+        return self._job is not None
+
+    def start(self, text: str = "") -> None:
+        """Show the text and start (or keep) the figure running."""
+        self.text.configure(text=text)
+        if self._job is None and self.images:
+            self._tick()
+
+    def stop(self) -> None:
+        if self._job is not None:
+            try:
+                self.frame.after_cancel(self._job)
+            except self._tk.TclError:
+                pass
+            self._job = None
+        self.text.configure(text="")
+        self.picture.configure(image=self.blank)
+
+    def _tick(self) -> None:
+        if self._job is not None:  # never two timers at once
+            self.frame.after_cancel(self._job)
+        self.picture.configure(image=self.images[self.index])
+        self.index = (self.index + 1) % len(self.images)
+        self._job = self.frame.after(RUNNER_FRAME_MS, self._tick)

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from survey_launcher_core import APP_ROOT, ProjectContext, python_command, resolve_relative_directory
+from survey_launcher_core import APP_ROOT, ProjectContext, python_command, resolve_relative_directory, table_gen_folders
 
 # Mappings the merge derives by itself every run; everything else is pinned.
 _DERIVED_METHODS = {"join", "timeseries_extra", "timeseries_system", "secondary_extra"}
@@ -171,8 +171,8 @@ def seed_first_merge(context: ProjectContext, new_data: Path | None = None) -> l
 
     Project Startup copies the earlier wave's files there; this adds the
     current wave's: the data (``new_data``, else Data\\<survey id>.csv/.xlsx)
-    and this survey's newest questionnaire file from Job\\Table Gen
-    (*JSON.json), so the Table Merger opens with every path filled. A
+    and this survey's newest questionnaire file from Job\\Table Gen or its
+    Extra Outputs subfolder (*JSON.json), so the Table Merger opens with every path filled. A
     different copy already there is backed up to Data\\Merge\\Backups first;
     the earlier wave's files are never touched. Once a merge has run,
     rerun_last_merge() keeps the data current instead. Returns one note per
@@ -190,7 +190,7 @@ def seed_first_merge(context: ProjectContext, new_data: Path | None = None) -> l
     if data is not None:
         sources.append(data)
     table_gen = resolve_relative_directory(context.project_root, ("Job", "Table Gen"))
-    jsons = [p for p in table_gen.glob("*JSON.json") if p.is_file()] if table_gen else []
+    jsons = [p for folder in table_gen_folders(table_gen) for p in folder.glob("*JSON.json") if p.is_file()]
     if jsons:
         sources.append(max(jsons, key=lambda p: p.stat().st_mtime_ns))
 
@@ -235,8 +235,13 @@ def rerun_last_merge(context: ProjectContext, new_data: Path, timeout: int = 900
         command = build_rerun_command(run, folder)  # before any file is touched
     except FileNotFoundError as error:
         return AutorunResult("failed", str(error))
-    catalog = output.with_name(f"{output.stem}.catalog.json")
-    backup = _backup(folder, [primary, output, catalog, folder / "timeseries_master.json"])
+    # The catalog files: in Data\Merge\Catalog, or loose in Data\Merge for merges made before Nov 2026.
+    catalogs = [
+        base / name
+        for base in (folder / "Catalog", folder)
+        for name in (f"{output.stem}.catalog.json", "timeseries_master.json")
+    ]
+    backup = _backup(folder, [primary, output, *catalogs])
     shutil.copy2(new_data, primary)
 
     try:

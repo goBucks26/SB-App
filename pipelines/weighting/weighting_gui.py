@@ -155,12 +155,10 @@ def _same_file(a: str, b: str) -> bool:
 
 
 def _config_path_for(data_path: str) -> Path:
-    """Where the setup for this data file is saved: beside it, or in the test folder during a
-    launcher Test run (so a test never writes into the live Data folder)."""
+    """Where the setup for this data file is saved: beside it, or the same place inside
+    PlatformTest during a launcher Test run (so a test never writes into the live Data folder)."""
     path = Path(data_path)
-    name = f"{path.stem}_weighting.json"
-    test_folder = launch_paths.output_dir() if launch_paths.is_test_run() else None
-    return test_folder / name if test_folder is not None else path.with_name(name)
+    return launch_paths.test_folder(path.parent) / f"{path.stem}_weighting.json"
 
 
 def _setup_paths_to_read(data_path: str) -> list[Path]:

@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -142,17 +142,15 @@ TOOLS: tuple[ToolSpec, ...] = (
         internal_action="project_startup",
     ),
     ToolSpec(
+        # Run from the launcher (run_table_gen) on the job's final questionnaire,
+        # without opening the Table Gen window.
         key="wincross",
         label="WinCross Table Generator",
         create_work_dir=("Job", "Table Gen"),
         existing_work_dirs=(("Job", "Table Gen"),),
-        entry_candidates=(
-            ("pipelines", "wincross_table_generator", "dist", "survey_pipeline_gui.exe"),
-            ("pipelines", "wincross_table_generator", "survey_pipeline_gui.py"),
-        ),
-        accepts_launch_context=True,
+        entry_candidates=(),
         create_on_launch=False,
-        output_in_work_dir=True,
+        internal_action="table_gen",
     ),
     ToolSpec(
         key="table_merger",
@@ -689,7 +687,8 @@ def _search_prior_jobs(project_root: Path, survey_id: str, accept, require_year_
 def prior_merge_inputs(prior_job: Path) -> tuple[list[Path], list[str]]:
     """The earlier job's files the first trend merge needs, and notes on any not found.
 
-    - Its Table Gen questionnaire JSON (Job\\Table Gen\\*JSON.json, newest if several).
+    - Its Table Gen questionnaire JSON (Job\\Table Gen\\*JSON.json or its Extra Outputs
+      subfolder, newest if several).
     - Its sample-balanced trend file: NPA####tsSB.csv, else the one other
       NPA####ts...sb file (e.g. NPA3864tsRRsb.csv), ignoring backups; for a
       benchmark (no trend file yet), its NPA####SB.csv.
@@ -697,7 +696,7 @@ def prior_merge_inputs(prior_job: Path) -> tuple[list[Path], list[str]]:
     files: list[Path] = []
     notes: list[str] = []
     table_gen = resolve_relative_directory(prior_job, ("Job", "Table Gen"))
-    jsons = [p for p in (table_gen.glob("*JSON.json") if table_gen else []) if p.is_file()]
+    jsons = [p for folder in table_gen_folders(table_gen) for p in folder.glob("*JSON.json") if p.is_file()]
     if jsons:
         files.append(max(jsons, key=lambda p: p.stat().st_mtime_ns))
     else:
@@ -1101,18 +1100,47 @@ def build_tool_command(
     return command
 
 
-TEST_RUN_PARENT = ("Job", "OG Clean")
+TEST_RUN_FOLDER = "PlatformTest"
 
 
 def test_output_dir(context: ProjectContext, *, create: bool = True) -> Path:
-    """Where test runs write: <project>/Job/OG Clean/<survey id>pt (e.g. NPA3887pt)."""
-    parent = resolve_relative_directory(context.project_root, TEST_RUN_PARENT)
-    if parent is None:
-        parent = context.project_root.joinpath(*TEST_RUN_PARENT)
-    folder = parent / f"{context.survey_id}pt"
+    """Where test runs write: <project>/PlatformTest. Inside it each app keeps
+    its usual layout (Job\\Table Gen, Data\\Merge, ...), as in the project."""
+    folder = resolve_relative_directory(context.project_root, (TEST_RUN_FOLDER,))
+    if folder is None:
+        folder = context.project_root / TEST_RUN_FOLDER
     if create:
         folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def mirror_in_test_dir(context: ProjectContext, path: Path, *, create: bool = True) -> Path:
+    """The test-run copy of a project folder: <project>\\Data\\Merge becomes
+    <project>\\PlatformTest\\Data\\Merge. A folder outside the project maps to
+    the test folder itself."""
+    root = test_output_dir(context, create=create)
+    try:
+        relative = path.resolve().relative_to(context.project_root.resolve())
+    except (OSError, ValueError):
+        relative = None
+    if relative is not None and relative.parts and relative.parts[0].casefold() == TEST_RUN_FOLDER.casefold():
+        target = path  # already inside the test folder
+    else:
+        target = root.joinpath(*relative.parts) if relative is not None else root
+    if create:
+        target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def tool_work_parts(context: ProjectContext, tool: ToolSpec) -> tuple[str, ...]:
+    """The app's usual work folder, relative to the project, without creating it."""
+    existing = context.existing_work_dir(tool)
+    if existing is not None:
+        try:
+            return existing.resolve().relative_to(context.project_root.resolve()).parts
+        except (OSError, ValueError):
+            pass
+    return tool.create_work_dir or ()
 
 
 def tool_base_environment(environ: dict[str, str] | None = None, bundle: str | None = None) -> dict[str, str]:
@@ -1138,7 +1166,7 @@ def build_launch_environment(
     context: ProjectContext, tool: ToolSpec, work_dir: Path, *, output_dir: Path | None = None,
 ) -> dict[str, str]:
     """Environment for an app: the project, its work folder, and where outputs go
-    (``output_dir`` is the test folder during a test run)."""
+    (``output_dir`` is the app's folder inside PlatformTest during a test run)."""
     env = tool_base_environment()
     env.update(
         {
@@ -1149,6 +1177,7 @@ def build_launch_environment(
             "SURVEY_PLATFORM_TOOL": tool.key,
             "SURVEY_PLATFORM_OUTPUT_DIR": str(output_dir or work_dir),
             "SURVEY_PLATFORM_TEST_RUN": "1" if output_dir is not None else "",
+            "SURVEY_PLATFORM_TEST_DIR": str(test_output_dir(context, create=False)) if output_dir is not None else "",
         }
     )
     return env
@@ -1162,11 +1191,14 @@ def launch_tool(
     test_run: bool = False,
 ) -> tuple[subprocess.Popen[Any], Path, list[str]]:
     """Open an app for the project. With ``test_run`` its outputs go to the
-    project's test folder (Job/OG Clean/<id>pt); inputs still come from the
-    usual folders."""
+    same place inside the project's PlatformTest folder (Job\\Table Gen becomes
+    PlatformTest\\Job\\Table Gen); inputs still come from the usual folders."""
     if tool.internal_action:
         raise ValueError(f"{tool.label} must be run inside the Survey Launcher.")
-    output_dir = test_output_dir(context) if test_run else None
+    output_dir = (
+        mirror_in_test_dir(context, context.project_root.joinpath(*tool_work_parts(context, tool)))
+        if test_run else None
+    )
     work_dir = output_dir if output_dir is not None and tool.output_in_work_dir else context.ensure_work_dir(tool)
     command = build_tool_command(context, tool, work_dir, app_root=app_root)
     process = subprocess.Popen(
@@ -1292,13 +1324,16 @@ def run_sample_append(
 def run_prelim_qc(
     context: ProjectContext, *, app_root: Path = APP_ROOT, test_run: bool = False,
 ) -> tuple[Path, dict[str, int], Any]:
-    """Run the preliminary QC into Job/QC/<timestamp> (or the test folder's
-    QC/<timestamp> during a test run) and return the report path."""
+    """Run the preliminary QC into Job/QC/<timestamp> (PlatformTest/Job/QC/<timestamp>
+    during a test run) and return the report path. A test run checks the tables and
+    questionnaire a test Table Gen run wrote to PlatformTest, when there are any."""
     prelim_qc = _import_pipeline_module("qc_checker", "prelim_qc", app_root)
     inputs = prelim_qc.find_inputs(context.project_root, context.survey_id)
+    if test_run:
+        inputs = prefer_test_table_gen(context, inputs, prelim_qc.find_inputs)
     report = prelim_qc.run_checks(inputs)
     job_dir = ensure_relative_directory(context.project_root, ("Job",))
-    base = test_output_dir(context) if test_run else job_dir
+    base = mirror_in_test_dir(context, job_dir) if test_run else job_dir
     out_dir = base / "QC" / datetime.now().strftime("%Y%m%d_%H%M%S")
     md_path, _csv_path = prelim_qc.write_report(report, out_dir, context.survey_id)
     counts: dict[str, int] = {}
@@ -1306,6 +1341,121 @@ def run_prelim_qc(
         counts[issue.severity] = counts.get(issue.severity, 0) + 1
     record_tool_launch(context, TOOL_BY_KEY["prelim_qc"], job_dir)
     return md_path, counts, inputs
+
+
+def prefer_test_table_gen(context: ProjectContext, inputs: Any, find_inputs) -> Any:
+    """QC inputs for a test run: Table Gen's tables and questionnaire from
+    PlatformTest when a test run made them. A finished Job\\NPA####.job in the
+    live job still wins over generated tables."""
+    test_root = resolve_relative_directory(context.project_root, (TEST_RUN_FOLDER,))
+    if test_root is None:
+        return inputs
+    test = find_inputs(test_root, context.survey_id)
+    live_job = inputs.tables_path is not None and inputs.tables_path.suffix.casefold() == ".job"
+    return replace(
+        inputs,
+        tables_path=inputs.tables_path if live_job or test.tables_path is None else test.tables_path,
+        questionnaire_json=test.questionnaire_json or inputs.questionnaire_json,
+    )
+
+
+TABLE_GEN_EXTRA_FOLDER = "Extra Outputs"
+TABLE_GEN_LOG = "Table Gen log.txt"
+
+
+def table_gen_folders(table_gen: Path | None) -> list[Path]:
+    """Where Table Gen's files may be: Job\\Table Gen and its Extra Outputs
+    subfolder (RAW, JSON, BANNERS and COVER since Nov 2026; older jobs keep
+    them in Table Gen itself)."""
+    if table_gen is None:
+        return []
+    extra = resolve_relative_directory(table_gen, (TABLE_GEN_EXTRA_FOLDER,))
+    return [table_gen, extra] if extra is not None else [table_gen]
+
+
+@dataclass(frozen=True)
+class TableGenRun:
+    """One Table Gen run: the final questionnaire (DOCX and its PDF) and every output.
+    TABLES goes in Job\\Table Gen, everything else in Job\\Table Gen\\Extra Outputs
+    (both inside PlatformTest during a test run)."""
+
+    docx: Path
+    pdf: Path
+    tables: Path
+    raw: Path
+    json: Path
+    banners: Path
+    cover: Path
+    log: Path
+
+    @property
+    def output_dir(self) -> Path:
+        return self.tables.parent
+
+    def arguments(self) -> list[str]:
+        return [
+            "--docx", str(self.docx), "--pdf", str(self.pdf),
+            "--raw-out", str(self.raw), "--json-out", str(self.json), "--tables-out", str(self.tables),
+            "--banners-out", str(self.banners), "--cover-out", str(self.cover), "--ignore-config",
+        ]
+
+
+def plan_table_gen(context: ProjectContext, *, test_run: bool = False) -> TableGenRun:
+    """The run for this job: its newest final questionnaire DOCX in Job\\Table Gen
+    (Project Startup copies it there with its PDF)."""
+    table_gen = resolve_relative_directory(context.project_root, ("Job", "Table Gen"))
+    if table_gen is None:
+        raise FileNotFoundError("Job\\Table Gen is missing. Run Project Startup first.")
+    finals = [
+        p for p in table_gen.glob("*.docx")
+        if p.is_file() and not p.name.startswith("~$") and is_final_questionnaire_name(p.stem)
+    ]
+    if not finals:
+        raise FileNotFoundError(
+            "No final questionnaire DOCX in Job\\Table Gen. Run Project Startup to copy it from Qst."
+        )
+    docx = max(finals, key=lambda p: p.stat().st_mtime)
+    pdf = docx.with_suffix(".pdf")
+    if not pdf.is_file():
+        raise FileNotFoundError(
+            f"{docx.name} has no PDF beside it in Job\\Table Gen. Run Project Startup to make it."
+        )
+    out = mirror_in_test_dir(context, table_gen) if test_run else table_gen
+    extra = resolve_relative_directory(out, (TABLE_GEN_EXTRA_FOLDER,)) or out / TABLE_GEN_EXTRA_FOLDER
+    stem = docx.stem
+    return TableGenRun(
+        docx=docx,
+        pdf=pdf,
+        tables=out / f"{stem}TABLES.autogen.txt",
+        raw=extra / f"{stem}RAW.txt",
+        json=extra / f"{stem}JSON.json",
+        banners=extra / f"{stem}BANNERS.autogen.txt",
+        cover=extra / f"{stem}COVER.autogen.docx",
+        log=extra / TABLE_GEN_LOG,
+    )
+
+
+def run_table_gen(run: TableGenRun, *, app_root: Path = APP_ROOT) -> tuple[int, str]:
+    """Run Table Gen's pipeline for one questionnaire, with no window. Returns
+    (exit code, output); the output is also saved to the run's log file."""
+    wrapper = app_root / "pipelines" / "wincross_table_generator" / "unified_pipeline.py"
+    if not wrapper.is_file():
+        raise FileNotFoundError(f"Table Gen's pipeline was not found: {wrapper}")
+    command = [*python_command(), str(wrapper), *run.arguments()]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    result = subprocess.run(
+        command, cwd=str(wrapper.parent), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", creationflags=flags,
+    )
+    output = result.stdout or ""
+    try:
+        run.log.parent.mkdir(parents=True, exist_ok=True)
+        run.log.write_text(f"{' '.join(command)}\n\n{output}", encoding="utf-8")
+    except OSError:
+        pass
+    if result.returncode == 0 and not run.tables.is_file():
+        return 1, output + f"\nThe tables file was not written: {run.tables}"
+    return result.returncode, output
 
 
 def stale_packaged_apps(app_root: Path = APP_ROOT) -> list[str]:

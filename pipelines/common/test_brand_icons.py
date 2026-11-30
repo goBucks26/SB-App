@@ -34,5 +34,37 @@ class AppIconTests(unittest.TestCase):
         self.assertFalse(brand.set_app_icon(object(), "no_such_app"))
 
 
+
+class RunnerTests(unittest.TestCase):
+    def test_runner_frames_ship_beside_brand(self) -> None:
+        for name in brand.RUNNER_FRAMES:
+            with self.subTest(name=name):
+                self.assertTrue((HERE / name).is_file())
+
+    def test_runner_animates_and_stops(self) -> None:
+        import tkinter as tk
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("No display for Tk")
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        runner = brand.Runner(brand.add_header(root, "Title"))
+        self.assertEqual(len(runner.images), len(brand.RUNNER_FRAMES))
+        self.assertFalse(runner.running)
+
+        runner.start("Running: Table Merger")
+        self.assertTrue(runner.running)
+        self.assertEqual(runner.text.cget("text"), "Running: Table Merger")
+        first = runner.picture.cget("image")
+        runner._tick()
+        self.assertNotEqual(runner.picture.cget("image"), first)  # the next frame
+
+        runner.stop()
+        self.assertFalse(runner.running)
+        self.assertEqual(runner.text.cget("text"), "")
+        self.assertEqual(runner.picture.cget("image"), str(runner.blank))
+
 if __name__ == "__main__":
     unittest.main()

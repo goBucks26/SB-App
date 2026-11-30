@@ -151,7 +151,7 @@ Interpretation:
 | --- | --- | --- | --- | --- |
 | `wincross` | `survey_pipeline.py` | `docx`, `pdf` or `raw_input` | `RAW.txt`, `JSON.json`, `TABLES.autogen.txt`, optional translated raw/json | docx/pdf pair exists or raw input exists |
 | `catalog` | `survey_tool_cli.py repo scan/questions-*`, `survey_catalog.py` | survey workspace artifacts plus `repository` root | `survey.meta.json`, `index.json` row, `questions.sqlite` rows, optional `links.json` references | survey exists and at least JSON/TABLES artifacts exist |
-| `merge` | `sheet_merge_core.py` | primary/secondary CSV/XLSX, join columns, optional survey JSONs, optional repo links | merged CSV/XLSX, report CSV, archive copy, `timeseries_master.json`, `merge_runs/*.json`, optional repo links | merge candidates exist and merge config is resolvable |
+| `merge` | `sheet_merge_core.py` | primary/secondary CSV/XLSX, join columns, optional survey JSONs, optional repo links | merged CSV/XLSX, report CSV, archive copy, `Catalog/timeseries_master.json` and `Catalog/<output>.catalog.json`, `merge_runs/*.json`, optional repo links | merge candidates exist and merge config is resolvable |
 | `oe` | `oe_codebook_tool.py` | survey CSV/XLSX, `question-col`, companion code columns | codebook CSV/XLSX, rendered draft WinCross block TXT | survey data with OE columns exists |
 | `tomas` | `tomas_pipeline.py` | phone docx/pdf + sms docx/pdf, API key/model settings | `RAW.en`, `RAW.es`, `JSON.es`, optional `JSON.en`, compare reports, optional rebuilt Spanish docx, manifest JSON | bilingual phone/sms pair exists and dependencies/config are present |
 | `results` | `empty_results_generator.py` now; later broader auto-results | report `docx`, schema labels from `tables/json` | `EMPTY.docx` or later populated results outputs | report docx exists and schema labels can be loaded |
@@ -252,7 +252,7 @@ Add new stage-aware metadata alongside them:
       },
       "outputs": {
         "merged_csv": ["...\\NPA3789ts.csv"],
-        "merge_catalog": ["...\\timeseries_master.json"],
+        "merge_catalog": ["...\\Catalog\\timeseries_master.json"],
         "merge_run": ["...\\merge_runs\\merge_20260309T143945119573Z.json"]
       },
       "warnings": []
