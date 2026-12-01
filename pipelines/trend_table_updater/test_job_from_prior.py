@@ -6,7 +6,15 @@ import unittest
 import uuid
 from pathlib import Path
 
-from job_from_prior import JobMapping, build_job, rename_expression, rename_label, table_gen_tables
+from job_from_prior import (
+    JobMapping,
+    build_job,
+    extend_line_waves,
+    extend_series_list,
+    rename_expression,
+    rename_label,
+    table_gen_tables,
+)
 
 PRIOR = """[VERSION]
  25.0
@@ -155,6 +163,39 @@ class JobFromPriorTests(unittest.TestCase):
                          " IF Q8 (1-2) AND Q9 (1) AND file_party(D,R)")
         self.assertEqual(rename_label("Q3/Q4", {"q3": "q4", "q4": "q5"}), "Q4/Q5")
         self.assertEqual(rename_label("Q9/10", {"q9": "q10", "q10": "q11"}), "Q10/11")
+
+    def test_timeseries_lists_ending_at_the_prior_wave_reach_this_wave(self) -> None:
+        self.assertEqual(extend_series_list("8-11", 11, 12), "8-12")
+        self.assertEqual(extend_series_list("2-4,8-11", 11, 12), "2-4,8-12")
+        self.assertEqual(extend_series_list("8,9,10,11", 11, 12), "8,9,10,11,12")
+        self.assertEqual(extend_series_list("8, 9, 10, 11", 11, 12), "8, 9, 10, 11, 12")
+        self.assertEqual(extend_series_list("8-11", 11, 13), "8-11,13")  # a skipped wave stays out
+        self.assertIsNone(extend_series_list("11", 11, 12))  # one wave: wave-specific (its weight)
+        self.assertIsNone(extend_series_list("2-4", 11, 12))
+        self.assertIsNone(extend_series_list("8-10", 11, 12))
+        self.assertEqual(extend_line_waves(" IF TIMESERIES (8-11) AND Q8 (5) ASSIGN A = (2)", 11, 12),
+                         " IF TIMESERIES (8-12) AND Q8 (5) ASSIGN A = (2)")
+        self.assertEqual(extend_line_waves(" if timeseries(11) assign WEIGHT = 3880_WEIGHT", 11, 12),
+                         " if timeseries(11) assign WEIGHT = 3880_WEIGHT")
+
+    def test_build_extends_glossary_waves_unless_a_column_was_not_asked(self) -> None:
+        prior = PRIOR.replace(
+            " IF Q7 (5) AND Q8 (1) ASSIGN AVAIL = (1)\r\n",
+            " IF TIMESERIES (8-11) AND Q7 (5) AND Q8 (1) ASSIGN AVAIL = (1)\r\n"
+            " if timeseries(10,11) assign Y = Q19\r\n"
+            " if timeseries(11) assign X = (1)\r\n",
+        )
+        result = build_job(prior, TABLE_GEN, mapping(), waves=(11, 12))
+        glossary = section(result.text, "GLOSSARY")
+        self.assertIn(" IF TIMESERIES (8-12) AND Q8 (5) AND Q9 (1) ASSIGN AVAIL = (1)\r\n", glossary)
+        self.assertIn(" if timeseries(10,11) assign Y = Q19\r\n", glossary)  # Q19 not asked this wave
+        self.assertIn(" if timeseries(11) assign X = (1)", glossary)
+        self.assertEqual(result.extended, ["IF TIMESERIES (8-12) AND Q8 (5) AND Q9 (1) ASSIGN AVAIL = (1)"])
+        self.assertEqual(len(result.not_extended), 1)
+        self.assertIn("(Q19)", result.not_extended[0])
+        self.assertIn("Glossary TIMESERIES lists extended to this wave (1)", result.report())
+        without = build_job(prior, TABLE_GEN, mapping())
+        self.assertIn(" IF TIMESERIES (8-11) AND Q8 (5)", section(without.text, "GLOSSARY"))
 
     def test_table_gen_file_fences_and_section_are_dropped(self) -> None:
         tables = table_gen_tables(TABLE_GEN)

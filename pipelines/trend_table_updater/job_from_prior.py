@@ -175,6 +175,41 @@ def rename_title(title_line: str, renames: dict[str, str]) -> str:
             + title_line[match.end("label"):])
 
 
+# --- extending TIMESERIES lists to this wave --------------------------------
+
+SERIES_LIST_RE = re.compile(r"(?P<head>TIMESERIES\s*\()(?P<spec>[^)]*)(?P<tail>\))", re.IGNORECASE)
+
+
+def extend_series_list(spec: str, prior: int, current: int) -> str | None:
+    """'8-11' -> '8-12', '8,9,10,11' -> '8,9,10,11,12', '2-4,8-11' -> '2-4,8-12' (prior
+    11, current 12); None when the list does not end at the prior wave or names one
+    wave only (a wave-specific line, e.g. that wave's weight)."""
+    parts = spec.split(",")
+    last = parts[-1]
+    match = re.fullmatch(r"(\s*)(\d+)(\s*-\s*)(\d+)(\s*)", last)
+    if match and int(match.group(4)) == prior:
+        if current == prior + 1:
+            parts[-1] = f"{match.group(1)}{match.group(2)}{match.group(3)}{current}{match.group(5)}"
+        else:
+            parts[-1] = f"{last.rstrip()},{current}{last[len(last.rstrip()):]}"
+        return ",".join(parts)
+    single = re.fullmatch(r"(\s*)(\d+)(\s*)", last)
+    if single and int(single.group(2)) == prior and len(parts) > 1:
+        gap = re.match(r"\s*", parts[-1]).group(0)  # keep "8, 9" spacing
+        parts[-1] = f"{single.group(1)}{single.group(2)}"
+        return ",".join(parts) + f",{gap}{current}{single.group(3)}"
+    return None
+
+
+def extend_line_waves(line: str, prior: int, current: int) -> str:
+    """The line with each TIMESERIES list ending at the prior wave extended to the current."""
+    def replace(match: re.Match[str]) -> str:
+        extended = extend_series_list(match.group("spec"), prior, current)
+        return match.group(0) if extended is None else f"{match.group('head')}{extended}{match.group('tail')}"
+
+    return SERIES_LIST_RE.sub(replace, line)
+
+
 # --- tables ----------------------------------------------------------------
 
 @dataclass
@@ -279,6 +314,8 @@ class BuildResult:
     kept: list[str] = field(default_factory=list)  # prior tables kept beside their neighbour
     unmapped_lines: list[str] = field(default_factory=list)  # glossary/banner lines reading dropped questions
     renamed: int = 0  # distinct names swapped
+    extended: list[str] = field(default_factory=list)  # glossary lines whose TIMESERIES list now has this wave
+    not_extended: list[str] = field(default_factory=list)  # ...that would have, but read a column not asked
 
     def report(self) -> str:
         blocks = [
@@ -288,6 +325,9 @@ class BuildResult:
             (f"Prior tables dropped ({len(self.dropped)})", self.dropped),
             (f"Glossary/banner lines reading a column the merged data does not have ({len(self.unmapped_lines)})",
              self.unmapped_lines),
+            (f"Glossary TIMESERIES lists extended to this wave ({len(self.extended)})", self.extended),
+            (f"Glossary TIMESERIES lists not extended: they read a column not asked this wave "
+             f"({len(self.not_extended)})", self.not_extended),
         ]
         return "\n\n".join(f"{title}:\n" + "\n".join(f"  {line}" for line in lines or ["(none)"])
                            for title, lines in blocks) + "\n"
@@ -327,7 +367,11 @@ def _keys(table: Table, renames: dict[str, str] | None) -> tuple[frozenset[str],
             re.sub(r"\s+", "", label).casefold(), name.casefold())
 
 
-def build_job(prior_text: str, table_gen_text: str, mapping: JobMapping) -> BuildResult:
+def build_job(prior_text: str, table_gen_text: str, mapping: JobMapping,
+              waves: tuple[int, int] | None = None) -> BuildResult:
+    """``waves`` = (prior wave, this wave): glossary TIMESERIES lists ending at the
+    prior wave are extended to this one (see extend_series_list), unless the line
+    reads a column not asked this wave."""
     newline = "\r\n" if "\r\n" in prior_text else "\n"
     renames = mapping.renames
     sections = split_sections(prior_text)
@@ -349,6 +393,16 @@ def build_job(prior_text: str, table_gen_text: str, mapping: JobMapping) -> Buil
                 checked, new = head, rename_expression(head, renames) + "^" + tail
             else:
                 checked, new = content, rename_expression(content, renames)
+                if waves is not None and not content.lstrip().startswith("*"):
+                    extended = extend_line_waves(new, *waves)
+                    if extended != new:
+                        not_asked = sorted({n for n in expression_names(content)
+                                            if mapping.is_dropped_question(n, defined)}, key=str.casefold)
+                        if not_asked:
+                            result.not_extended.append(f"{new.strip()[:90]}  ({', '.join(not_asked)})")
+                        else:
+                            result.extended.append(extended.strip()[:110])
+                            new = extended
             dropped = sorted({n for n in expression_names(checked) if mapping.is_missing_column(n, defined)},
                              key=str.casefold)
             if dropped and not content.lstrip().startswith("*"):

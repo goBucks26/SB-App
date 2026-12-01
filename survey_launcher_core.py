@@ -1635,11 +1635,15 @@ def build_job_text(run: BuildJobRun, *, app_root: Path = APP_ROOT) -> BuiltJob:
     trend = _import_pipeline_module("trend_table_updater", "trend_table_updater_core", app_root)
     prior_text, encoding = trend.read_glossary_text(run.prior)
     tables_text, _tables_encoding = trend.read_glossary_text(run.tables)
-    built = build.build_job(prior_text, tables_text, build.JobMapping.read(run.merge_record))
+    wave_data = trend.read_wave_data(run.data) if run.data is not None else None
+    prior_wave = trend.job_trend_series(prior_text) if "[TABLES]" in prior_text else None
+    # Glossary TIMESERIES lists ending at the prior job's wave are extended to this one.
+    waves = (prior_wave, wave_data.newest_series) if (
+        wave_data is not None and prior_wave is not None and wave_data.newest_series > prior_wave) else None
+    built = build.build_job(prior_text, tables_text, build.JobMapping.read(run.merge_record), waves=waves)
     new_series = None
     older: list[Any] = []
-    if run.data is not None and trend.job_trend_series(built.text) is not None:
-        wave_data = trend.read_wave_data(run.data)
+    if wave_data is not None and trend.job_trend_series(built.text) is not None:
         new_series = wave_data.newest_series
         mapping = trend.MergeMapping.read(run.merge_record)
         try:

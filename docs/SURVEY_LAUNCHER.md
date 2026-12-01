@@ -103,8 +103,15 @@ WinCross job from the prior wave's:
 In a test run the job and report go to `PlatformTest\Job` and the prior job
 stays where it is.
 
-Not done yet: this wave's glossary additions (e.g. `if timeseries(12) assign
-WEIGHT = ...`, `TIMESERIES (8-12)` ranges) and the new banner column.
+Glossary `TIMESERIES (...)` lists that end at the prior job's wave are extended
+to this one: `(8-11)` -> `(8-12)`, `(8,9,10,11)` -> `(8,9,10,11,12)`,
+`(2-4,8-11)` -> `(2-4,8-12)` (a skipped wave stays out: `(8-11,13)`). A list
+naming one wave only (`if timeseries(11) assign WEIGHT = 3880_WEIGHT`) is
+wave-specific and left as it is, as is a line reading a column not asked this
+wave (e.g. `qsplit`, only carried over); the report lists both kinds.
+
+Not done yet: this wave's own glossary lines (e.g. `if timeseries(12) assign
+WEIGHT = 3887_WEIGHT`) and the new banner column.
 
 ## Trend tables
 

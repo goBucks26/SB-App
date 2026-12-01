@@ -793,6 +793,9 @@ class SurveyLauncherApp:
             f"{len(build.kept)} kept beside their neighbour, {len(build.dropped)} dropped\n"
             f"  {build.renamed} variable names swapped to this wave's\n"
             f"  {len(build.unmapped_lines)} glossary/banner line(s) read a column the merged data does not have\n"
+            f"  {len(build.extended)} glossary TIMESERIES list(s) extended to this wave"
+            + (f" ({len(build.not_extended)} not: they read a column not asked this wave)"
+               if build.not_extended else "") + "\n"
             f"{trend_line}"
             + (f"\nPrior job moved to Job\\{outcome.consumed.parent.name}\\{outcome.consumed.name}"
                if outcome.consumed else "")
