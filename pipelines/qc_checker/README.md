@@ -29,6 +29,12 @@ py -3 prelim_qc.py --project-root "C:\...\NPA3873 Track Week 5"
 py -3 prelim_qc.py --tables NPA3873.job --questionnaire-json NPA3873JSON.json --data NPA3873tsSB.csv --out .\qc
 ```
 
+With `--project-root` (and from the launcher), the data checked is always the
+trended data when there is any: the newest `Data\NPA####ts*` file (`NPA####ts.csv`
+from the trend merge, `NPA####tsSB.csv` from sample balancing, ...), even when a
+day's plain `NPA####.csv` is newer. Only a job with no trended file is checked on
+its newest `NPA####` file.
+
 Reports go to `<project>\Job\QC\<timestamp>\` (`prelim_qc_report.md` with an
 executive summary and issue register, plus `prelim_qc_issues.csv`). Nothing
 else in the project is changed.

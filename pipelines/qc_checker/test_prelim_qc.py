@@ -108,6 +108,26 @@ class PrelimQcTests(unittest.TestCase):
         self.assertEqual(self.inputs.questionnaire_json.name, "NPA9999 FinalJSON.json")
         self.assertEqual(self.inputs.data_path.name, "NPA9999ts.csv")
 
+    def test_trended_data_wins_over_a_newer_plain_wave_file(self) -> None:
+        import os
+        import time
+
+        data = self.project / "Data"
+        balanced = data / "NPA9999tsSB.csv"
+        balanced.write_text("timeseries\n1\n", encoding="utf-8")
+        day = data / "NPA9999.csv"  # today's plain wave data, saved after the merge
+        day.write_text("q2\n1\n", encoding="utf-8")
+        now = time.time()
+        os.utime(data / "NPA9999ts.csv", (now - 300, now - 300))
+        os.utime(balanced, (now - 200, now - 200))
+        os.utime(day, (now - 100, now - 100))
+        self.assertEqual(qc.find_inputs(self.project, "NPA9999").data_path.name, "NPA9999tsSB.csv")
+        os.utime(data / "NPA9999ts.csv", (now, now))  # a fresh merge: the newest trended file
+        self.assertEqual(qc.find_inputs(self.project, "NPA9999").data_path.name, "NPA9999ts.csv")
+        for path in data.glob("NPA9999ts*.csv"):
+            path.unlink()
+        self.assertEqual(qc.find_inputs(self.project, "NPA9999").data_path.name, "NPA9999.csv")  # no trend yet
+
     def test_missing_variables_are_critical_but_glossary_variables_are_defined(self) -> None:
         self.assertEqual(self._find("`GHOST` is referenced")[0].severity, "Critical")
         self.assertEqual(self._find("reads `MISSINGVAR`")[0].severity, "Critical")

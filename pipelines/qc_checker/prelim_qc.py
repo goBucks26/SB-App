@@ -458,16 +458,19 @@ def find_inputs(project_root: Path, survey_id: str = "") -> QcInputs:
     data_dir = project_root / "Data"
     data = None
     if data_dir.is_dir() and code:
-        # Prefer the newest NPA#### CSV: merges, appends, and sample balancing
-        # write later copies (NPA####tsSB.csv, NPA####ts_appendSB.csv) that the
-        # finished job uses. XLSX is used only when there is no CSV.
+        # Always the trended data when there is any: the newest NPA####ts* file
+        # (the merge's NPA####ts.csv, then sample balancing's NPA####tsSB.csv and
+        # appends' NPA####ts_appendSB.csv), even when a day's plain NPA####.csv is
+        # newer. Without one, the newest NPA#### file. XLSX only when there is no CSV.
         name_re = re.compile(rf"^NPA{code}[A-Za-z0-9_]*$", re.IGNORECASE)
         hits = [
             p for p in data_dir.glob(f"NPA{code}*")
             if p.suffix.casefold() in {".csv", ".xlsx"} and name_re.match(p.stem)
         ]
-        if hits:
-            data = max(hits, key=lambda p: (p.suffix.casefold() == ".csv", p.stat().st_mtime))
+        trended = [p for p in hits if p.stem.casefold().startswith(f"npa{code}ts".casefold())]
+        pool = trended or hits
+        if pool:
+            data = max(pool, key=lambda p: (p.suffix.casefold() == ".csv", p.stat().st_mtime))
     return QcInputs(tables, questionnaire, data)
 
 
