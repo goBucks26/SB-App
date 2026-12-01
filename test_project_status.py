@@ -93,9 +93,9 @@ class ProjectStatusTests(unittest.TestCase):
 
         self.assertEqual(status["questionnaire"].state, ps.DONE)
         self.assertEqual(status["table_gen"].state, ps.DONE)
-        self.assertIn("Tables: Tables generated", status["table_gen"].summary)
-        self.assertIn("Job: NPA9993.job saved", status["table_gen"].summary)
-        self.assertNotIn("wincross_job", status)  # one step with Table Gen
+        self.assertEqual(status["wincross_job"].state, ps.DONE)
+        self.assertIn("NPA9993.job saved", status["wincross_job"].summary)
+        self.assertEqual(status["merge"].label, "Trend mapping")
         self.assertEqual(status["merge"].state, ps.DONE)
         self.assertEqual(status["open_ends"].state, ps.TODO)
         self.assertIn("wave 2: 1/2 responses coded", status["open_ends"].summary)

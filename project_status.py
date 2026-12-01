@@ -140,49 +140,34 @@ def wincross_job_status(context: ProjectContext) -> StatusItem:
     return StatusItem("wincross_job", "WinCross job", DONE, f"{job.name} saved {_when(job)}", job, "wincross_job")
 
 
-SETUP_TABLES_LABEL = "Table Gen & WinCross job"
-
-
-def setup_tables_action(context: ProjectContext) -> str:
-    """What the Table Gen & WinCross job step's button does next: "table_gen" (tables
-    missing or stale), "build_job" (a prior job is waiting and the trend merge has
-    run), "trend_tables" (the job's trend tables are behind the merged data), else
-    "table_gen" (run it again)."""
-    if table_gen_status(context).state in {TODO, ATTENTION}:
-        return "table_gen"
-    if wincross_job_status(context).state == TODO and merge_record_file(context) is not None:
-        return "build_job"
+def _trends_or_none(context: ProjectContext) -> StatusItem | None:
     try:
-        if trend_tables_status(context).state == TODO:
-            return "trend_tables"
+        return trend_tables_status(context)
     except Exception:
-        pass
-    return "table_gen"
+        return None
 
 
-def tables_and_job_status(context: ProjectContext) -> StatusItem:
-    """Table Gen and the WinCross job (with its trend tables): two halves of one
-    output, one Setup step. The worst half sets the state; the details list each."""
-    parts = [table_gen_status(context), wincross_job_status(context)]
-    try:
-        trends = trend_tables_status(context)
-    except Exception as exc:
-        trends = StatusItem("trend_table_updater", "Trend tables", INFO, f"could not read: {exc}")
-    if parts[1].state == DONE:  # the job's trend tables, once there is a job
-        parts.append(trends)
-    states = {part.state for part in parts}
-    if ATTENTION in states:
-        state = ATTENTION
-    elif TODO in states:
-        state = TODO
-    elif parts[0].state == DONE and parts[1].state == DONE:
-        state = DONE
-    else:
-        state = INFO
-    names = {"Table Gen": "Tables", "WinCross job": "Job", "Trend tables": "Trends"}
-    summary = "; ".join(f"{names.get(part.label, part.label)}: {part.summary}" for part in parts)
-    path = next((part.path for part in reversed(parts) if part.path is not None), None)
-    return StatusItem("table_gen", SETUP_TABLES_LABEL, state, summary, path, "wincross")
+def wincross_job_action(context: ProjectContext) -> str:
+    """What the WinCross job step's button does: "trend_tables" when the job is built
+    and only its trend tables are behind the merged data, else "build_job"."""
+    if wincross_job_status(context).state == DONE:
+        trends = _trends_or_none(context)
+        if trends is not None and trends.state == TODO:
+            return "trend_tables"
+    return "build_job"
+
+
+def job_and_trends_status(context: ProjectContext) -> StatusItem:
+    """The WinCross job, and once it is built, whether its trend tables have the
+    merged data's newest wave (Update Trends, the same step's button, adds it)."""
+    job = wincross_job_status(context)
+    if job.state != DONE:
+        return job
+    trends = _trends_or_none(context)
+    if trends is None or trends.state == INFO:
+        return job
+    summary = f"{job.summary}; trend tables: {trends.summary}"
+    return StatusItem("wincross_job", "WinCross job", trends.state, summary, job.path, "wincross_job")
 
 
 def _data_files(context: ProjectContext) -> tuple[Path | None, Path | None, list[Path]]:
@@ -230,14 +215,14 @@ def merge_status(context: ProjectContext) -> StatusItem:
             # Project Startup makes Data\Merge when the client has an earlier job: a trend job.
             prior = find_prior_job(context.project_root, context.survey_id)
             earlier = f" (earlier job: {prior.name})" if prior is not None else ""
-            return StatusItem("merge", "Merge (trend)", TODO,
+            return StatusItem("merge", "Trend mapping", TODO,
                               f"Trend merge not run yet{earlier}; run Table Merger once to set the mapping",
                               merge_dir, "table_merger")
-        return StatusItem("merge", "Merge (trend)", INFO, "No timeseries merge for this project", None, "table_merger")
+        return StatusItem("merge", "Trend mapping", INFO, "No timeseries merge for this project", None, "table_merger")
     # The newest of the merge record and the ts file (balancing/appends rewrite the ts file).
     last_merge = _newest(p for p in (run, timeseries) if p is not None)
     if current is not None and _mtime(current) > _mtime(last_merge) + 60:
-        return StatusItem("merge", "Merge (trend)", ATTENTION,
+        return StatusItem("merge", "Trend mapping", ATTENTION,
                           f"{current.name} delivered {_when(current)}, after the last merge ({_when(last_merge)}); re-merge",
                           current, "table_merger")
     review = _newest(_glob(merge_dir, "*_carryover_combined_demos.txt") + _glob(
@@ -245,7 +230,7 @@ def merge_status(context: ProjectContext) -> StatusItem:
     summary = f"Last merge {_when(last_merge)}"
     if review is not None:
         summary += f"; carry-over review {review.name}"
-    return StatusItem("merge", "Merge (trend)", DONE, summary, review or last_merge, "table_merger")
+    return StatusItem("merge", "Trend mapping", DONE, summary, review or last_merge, "table_merger")
 
 
 def _oe_counts(session_path: Path) -> tuple[int, int, int | None] | None:
@@ -387,9 +372,10 @@ def deliverables_status(context: ProjectContext) -> StatusItem:
 
 STATUS_READERS = (
     questionnaire_status,
-    tables_and_job_status,  # Table Gen, the WinCross job and its trend tables: one Setup step
+    table_gen_status,
+    merge_status,  # "Trend mapping": needs Table Gen's JSON
+    job_and_trends_status,  # needs the trend mapping
     data_status,
-    merge_status,
     open_end_status,
     qc_status,
     deliverables_status,

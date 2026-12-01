@@ -46,14 +46,7 @@ from survey_launcher_core import (
     test_output_dir,
 )
 
-from project_status import (
-    SETUP_TABLES_LABEL,
-    STATE_LABELS,
-    StatusItem,
-    next_step,
-    project_status,
-    setup_tables_action,
-)
+from project_status import STATE_LABELS, StatusItem, next_step, project_status, wincross_job_action
 
 sys.path.insert(0, str(APP_ROOT / "pipelines" / "common"))
 import brand  # noqa: E402  (Normington Petts colours and logo header)
@@ -74,13 +67,16 @@ class Step:
 JOB_PHASES: tuple[tuple[str, tuple[Step, ...]], ...] = (
     ("Setup", (
         Step("questionnaire", "Project Startup", "project_startup"),
-        # Two halves of one output: its button runs whichever is next (SETUP_TABLE_TOOLS).
-        Step("table_gen", SETUP_TABLES_LABEL, "wincross"),
+        Step("table_gen", "Table Gen", "wincross"),
+        # The Table Merger's trend merge: maps this wave's questions (Table Gen's JSON)
+        # onto the earlier waves'. The WinCross job is built from that mapping.
+        Step("merge", "Trend mapping", "table_merger"),
+        # Build Job, or Update Trends once built (WINCROSS_JOB_TOOLS).
+        Step("wincross_job", "WinCross job", "wincross_job"),
     )),
     ("Fielding", (
         Step("data", "Data"),
         Step("quota_checker", "Quota check", "quota_checker"),
-        Step("merge", "Merge (trend)", "table_merger"),
         Step("open_ends", "Open ends", "open_end_coder"),
         Step("qc", "Preliminary QC", "prelim_qc"),
     )),
@@ -90,8 +86,8 @@ JOB_PHASES: tuple[tuple[str, tuple[Step, ...]], ...] = (
         Step("deliverables", "Final deliverables"),
     )),
 )
-# The Table Gen & WinCross job step's button: setup_tables_action -> the tool it runs.
-SETUP_TABLE_TOOLS = {"table_gen": "wincross", "build_job": "wincross_job", "trend_tables": "trend_table_updater"}
+# The WinCross job step's button: wincross_job_action -> the tool it runs.
+WINCROSS_JOB_TOOLS = {"build_job": "wincross_job", "trend_tables": "trend_table_updater"}
 # Tools that are not job steps, under "More tools" (TOMAS only while turned on).
 MORE_TOOLS = ("dashboard", "tomas")
 PHASE_PREFIX = "phase:"
@@ -189,7 +185,7 @@ class SurveyLauncherApp:
         self.next_step_var = tk.StringVar(value="Select a project to see its status.")
         self.status_items: dict[str, StatusItem] = {}
         self.steps: dict[str, Step] = {}
-        self.setup_action = "table_gen"  # what the Table Gen & WinCross job button does next
+        self.job_action = "build_job"  # what the WinCross job step's button does
         self.tools: tuple[ToolSpec, ...] = ()
         self.test_run_var = tk.BooleanVar(value=bool(self.settings.get("test_run", False)))
         self.test_run_note_var = tk.StringVar(value="")
@@ -420,9 +416,9 @@ class SurveyLauncherApp:
         tools = {tool.key: tool for tool in self.tools}
         items = project_status(self.context) if self.context is not None else []
         try:
-            self.setup_action = setup_tables_action(self.context) if self.context is not None else "table_gen"
+            self.job_action = wincross_job_action(self.context) if self.context is not None else "build_job"
         except Exception:
-            self.setup_action = "table_gen"
+            self.job_action = "build_job"
         self.status_items = {item.key: item for item in items}
         upcoming = next_step(items) if items else None
         tree = self.step_tree
@@ -476,8 +472,8 @@ class SurveyLauncherApp:
         if step is None or not step.tool_key:
             return None
         key = step.tool_key
-        if step.key == "table_gen":  # Table Gen, Build Job or Update Trends: whichever half is next
-            key = SETUP_TABLE_TOOLS.get(self.setup_action, key)
+        if step.key == "wincross_job":  # Build Job, or Update Trends once the job is built
+            key = WINCROSS_JOB_TOOLS.get(self.job_action, key)
         return next((tool for tool in self.tools if tool.key == key), None)
 
     def _step_selected(self, _event: tk.Event[Any] | None = None) -> None:
@@ -900,14 +896,12 @@ class SurveyLauncherApp:
         if code == 0:
             self.status_var.set("Table Gen finished")
             self.log(f"Table Gen finished: {run.tables.name}. Other outputs in {run.raw.parent.name}.")
-            buttons = [("Open Folder", lambda: open_path(run.output_dir)), ("Open Tables", lambda: open_path(run.tables))]
-            message = (f"Tables generated:\n{run.tables.name}\n\nRAW, JSON, banners and cover are in "
-                       f"{run.raw.parent.name}.\nFolder: {run.output_dir}")
-            if self.setup_action == "build_job":
-                # The other half of the step: the prior job and the trend merge are both there.
-                buttons.insert(0, ("Build Job", lambda: self.run_build_job(context)))
-                message += "\n\nThe prior wave's job and the trend merge are ready: Build Job makes this wave's job."
-            self._result_dialog("Table Gen", message, buttons)
+            self._result_dialog(
+                "Table Gen",
+                f"Tables generated:\n{run.tables.name}\n\nRAW, JSON, banners and cover are in "
+                f"{run.raw.parent.name}.\nFolder: {run.output_dir}",
+                [("Open Folder", lambda: open_path(run.output_dir)), ("Open Tables", lambda: open_path(run.tables))],
+            )
             return
         tail = "\n".join(output.strip().splitlines()[-12:]) or "No output."
         self.status_var.set("Table Gen failed")

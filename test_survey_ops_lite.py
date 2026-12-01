@@ -911,13 +911,11 @@ class SurveyLauncherTests(unittest.TestCase):
         trends = project_status.trend_tables_status(context)
         self.assertEqual(trends.state, project_status.TODO)
         self.assertIn("has wave 3", trends.summary)
-        self.assertEqual(project_status.setup_tables_action(context), "table_gen")  # no tables yet
-        (context.project_root / "Job" / "Table Gen").mkdir()
-        (context.project_root / "Job" / "Table Gen" / "XTABLES.autogen.txt").write_text("[TABLES]\n", encoding="utf-8")
-        self.assertEqual(project_status.setup_tables_action(context), "trend_tables")
+        # The job is built, so the WinCross job step's button is Update Trends.
+        self.assertEqual(project_status.wincross_job_action(context), "trend_tables")
         status = {item.key: item for item in project_status.project_status(context)}
-        self.assertEqual(status["table_gen"].state, project_status.TODO)
-        self.assertIn("Trends: NPA9984ts.csv has wave 3", status["table_gen"].summary)
+        self.assertEqual(status["wincross_job"].state, project_status.TODO)
+        self.assertIn("trend tables: NPA9984ts.csv has wave 3", status["wincross_job"].summary)
 
         run = core.plan_trend_tables(context)
         self.assertEqual((run.source, run.output, run.data, run.new_series), (job, job, data, 3))
@@ -932,7 +930,9 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertIn(b" Approve^CALC V10 - V6^NS\r\n", updated)
         self.assertTrue(updated.endswith(b"[BANNERS]\r\n OV\r\n"))
         self.assertEqual(project_status.trend_tables_status(context).state, project_status.DONE)
-        self.assertEqual(project_status.setup_tables_action(context), "table_gen")  # nothing left: run it again
+        self.assertEqual(project_status.wincross_job_action(context), "build_job")  # trends done
+        status = {item.key: item for item in project_status.project_status(context)}
+        self.assertEqual(status["wincross_job"].state, project_status.DONE)
 
         again, second_backup = core.run_trend_tables(context, core.plan_trend_tables(context), "NOV 3-5")
         self.assertFalse(again.changed)
@@ -968,9 +968,9 @@ class SurveyLauncherTests(unittest.TestCase):
         job_status = project_status.wincross_job_status(context)
         self.assertEqual(job_status.state, project_status.TODO)
         self.assertIn("NPA3880.job is in Job", job_status.summary)
-        self.assertEqual(project_status.setup_tables_action(context), "build_job")
+        self.assertEqual(project_status.wincross_job_action(context), "build_job")
         status = {item.key: item for item in project_status.project_status(context)}
-        self.assertIn("Job: Prior job NPA3880.job is in Job", status["table_gen"].summary)
+        self.assertIn("Prior job NPA3880.job is in Job", status["wincross_job"].summary)
 
         run = core.plan_build_job(context)
         self.assertEqual((run.prior, run.consume, run.output), (prior, True, job_dir / "NPA9983.job"))
@@ -992,7 +992,7 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(project_status.wincross_job_status(context).state, project_status.DONE)
         self.assertEqual(project_status.trend_tables_status(context).state, project_status.DONE)
         status = {item.key: item for item in project_status.project_status(context)}
-        self.assertEqual(status["table_gen"].state, project_status.DONE)
+        self.assertEqual(status["wincross_job"].state, project_status.DONE)
 
     def test_a_waiting_prior_job_is_info_until_the_trend_merge(self) -> None:
         import project_status
@@ -1469,17 +1469,19 @@ class SurveyLauncherTests(unittest.TestCase):
 
     def test_one_step_list_covers_every_tool_and_status_line(self) -> None:
         import project_status
-        from survey_ops_lite import JOB_PHASES, MORE_TOOLS, SETUP_TABLE_TOOLS
+        from survey_ops_lite import JOB_PHASES, MORE_TOOLS, WINCROSS_JOB_TOOLS
 
         steps = [step for _phase, phase_steps in JOB_PHASES for step in phase_steps]
         step_keys = [step.key for step in steps]
         self.assertEqual(len(step_keys), len(set(step_keys)))
         self.assertEqual([phase for phase, _steps in JOB_PHASES], ["Setup", "Fielding", "Delivery"])
-        self.assertEqual([step.key for step in JOB_PHASES[0][1]], ["questionnaire", "table_gen"])
-        # Every tool is a job step, a half of the Table Gen & WinCross job step, or under More tools, once.
+        # Setup in dependency order: Table Gen's JSON -> the trend mapping -> the WinCross job.
+        self.assertEqual([step.key for step in JOB_PHASES[0][1]], ["questionnaire", "table_gen", "merge", "wincross_job"])
+        self.assertEqual(next(step.label for step in steps if step.key == "merge"), "Trend mapping")
+        # Every tool is a job step, a WinCross job step action, or under More tools, once.
         listed = [step.tool_key for step in steps if step.tool_key] + list(MORE_TOOLS)
         self.assertEqual(len(listed), len(set(listed)))
-        self.assertEqual(set(listed) | set(SETUP_TABLE_TOOLS.values()), {tool.key for tool in core.TOOLS})
+        self.assertEqual(set(listed) | set(WINCROSS_JOB_TOOLS.values()), {tool.key for tool in core.TOOLS})
         # Every status line is a step's row, and a step with a status runs the tool its line names.
         root = self._case_dir() / "NPA9987 Project"
         root.mkdir(parents=True)
