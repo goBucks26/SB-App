@@ -558,6 +558,31 @@ class TrendTableUpdaterCoreTests(unittest.TestCase):
         self.assertIn("GONE: carried over", note)
         self.assertEqual(check("Q104"), (True, "Q104: mapped this wave (confirmed)"))  # not computed: as before
 
+    def test_divider_between_prior_and_new_wave_is_not_hidden(self) -> None:
+        table = """TTREND^5073
+ OV,OI2,FU,O%,BR,RV,S2,P0,SA,SP
+ Trend Table - Vote for U.S. Congress
+ TOTAL ANSWERING^TN^1
+ OCT 13-15^TIMESERIES (11)^NS,DV
+ Stelson^TIMESERIES (11) AND Q8 (1-2)^1,NS
+ Perry^TIMESERIES (11) AND Q8 (3-4)^1,NS
+  ^ ^NS,DV
+ OCT 20-22^TIMESERIES (12)^NS,DV
+ Stelson^TIMESERIES (12) AND Q8 (1-2)^5,NS
+ Perry^TIMESERIES (12) AND Q8 (3-4)^5,NS
+  ^ ^HR,NS,DV
+ NET CHANGE^ ^HR,NS,DV
+ Stelson^CALC V6 - V2^HR,NS
+ Perry^CALC V7 - V3^HR,NS
+"""
+        result = update_trend_tables(table, prior_series=12, new_series=13, new_label="OCT 27-29")
+        self.assertIn(
+            " Perry^TIMESERIES (12) AND Q8 (3-4)^5,NS\n  ^ ^NS,DV\n OCT 27-29^TIMESERIES (13)^NS,DV\n", result.text,
+        )  # between the prior wave and the new one: a plain divider
+        self.assertIn(" Perry^TIMESERIES (13) AND Q8 (3-4)^9,NS\n  ^ ^HR,NS,DV\n NET CHANGE^ ^HR,NS,DV\n",
+                      result.text)  # the last divider, before NET CHANGE, keeps its HR
+        self.assertEqual(result.text.count("^ ^HR,NS,DV"), 2)  # that divider and NET CHANGE's own row
+
     def test_variables_of_the_latest_wave(self) -> None:
         self.assertEqual(latest_wave_variables(DESCRIBES_TABLE), {"3787_Q18A"})
         self.assertEqual(table_latest_series(DESCRIBES_TABLE), 5)

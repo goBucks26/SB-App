@@ -182,6 +182,31 @@ def _is_separator(line: str) -> bool:
     return line.strip().upper() == "^ ^NS,DV"
 
 
+DIVIDER_RE = re.compile(r"^(?P<lead>\s*\^\s*\^)(?P<options>[^\r\n^]*?)(?P<end>\r?\n?)$")
+
+
+def _plain_divider(line: str) -> str:
+    """A divider row without HR (hidden): ' ^ ^HR,NS,DV' -> ' ^ ^NS,DV'. Others unchanged."""
+    match = DIVIDER_RE.match(line)
+    if not match:
+        return line
+    options = [option for option in match.group("options").split(",") if option.strip().upper() != "HR"]
+    return f"{match.group('lead')}{','.join(options)}{match.group('end')}"
+
+
+def _plain_dividers_before(text: str, series: int) -> str:
+    """The divider right above each header of wave ``series`` made plain: the row
+    between the prior wave and the new one is a visible ' ^ ^NS,DV', while the
+    table's last divider (before NET CHANGE, copied with the new wave) keeps its HR."""
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        content = line.rstrip("\r\n")
+        match = WAVE_RE.match(content) or FILTERED_WAVE_RE.match(content)
+        if match and int(match.group("series")) == series and index and DIVIDER_RE.match(lines[index - 1]):
+            lines[index - 1] = _plain_divider(lines[index - 1])
+    return "".join(lines)
+
+
 def _body_end_after_separator(lines: list[str], start: int, limit: int) -> int:
     for index in range(start, limit):
         if _is_separator(lines[index]):
@@ -258,6 +283,21 @@ def _append_filtered_waves(
 
 
 def _update_table(
+    table: str,
+    *,
+    prior_series: int,
+    new_series: int,
+    new_label: str,
+    skip_bracketed_year_titles: bool,
+) -> tuple[str, bool, str]:
+    updated, changed, message = _add_wave(
+        table, prior_series=prior_series, new_series=new_series, new_label=new_label,
+        skip_bracketed_year_titles=skip_bracketed_year_titles,
+    )
+    return (_plain_dividers_before(updated, new_series) if changed else updated), changed, message
+
+
+def _add_wave(
     table: str,
     *,
     prior_series: int,
