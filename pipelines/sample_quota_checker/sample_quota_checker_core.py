@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional, Sequence
 import csv
@@ -39,8 +39,12 @@ class RangeQuota:
     minimum: Optional[int]
     maximum: Optional[int]
     sample_column: str = ""
-    match_values: str = ""
+    match_values: str = ""  # codes, comma separated; "1-3" and "65+" are ranges
     scope: str = "base"
+    # The workbook's shares of the final n (0.11 = 11%); judged against the share of
+    # completes so far, so a minimum means something on day 1.
+    minimum_share: Optional[float] = None
+    maximum_share: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,8 @@ class QuotaSpec:
     base_quotas: list[BaseQuota]
     range_quotas: list[RangeQuota]
     target_total: int
+    gender_codes: dict = field(default_factory=dict)  # data code -> "Men"/"Women", from the questionnaire
+    notes: list = field(default_factory=list)  # what the workbook has that is not checked
 
 
 @dataclass(frozen=True)
@@ -185,8 +191,8 @@ def parse_range_quotas(ws, target_total: int) -> list[RangeQuota]:
     return list(quotas_by_label.values())
 
 
-def load_quota_spec(path: Path | str) -> QuotaSpec:
-    quota_path = Path(path)
+def _legacy_quota_spec(quota_path: Path) -> QuotaSpec:
+    """The older reader: a split Region grid and one Race min/max block."""
     try:
         wb = load_workbook(quota_path, data_only=True, read_only=True)
     except PermissionError as exc:
@@ -198,8 +204,55 @@ def load_quota_spec(path: Path | str) -> QuotaSpec:
     return QuotaSpec(base_quotas=base_quotas, range_quotas=range_quotas, target_total=target_total)
 
 
+def load_quota_spec(path: Path | str) -> QuotaSpec:
+    """A quota workbook read with the workbook scraper: the Region x gender grid (with
+    or without splits) and every min/max block (Race, Age, Education, ...), with counts
+    and shares. Oversample cells are listed in the notes, not checked. Falls back to the
+    older reader when the scraper finds nothing."""
+    from quota_workbook_scraper import scrape_quota_workbook
+
+    quota_path = Path(path)
+    try:
+        scraped = scrape_quota_workbook(quota_path)
+    except PermissionError as exc:
+        raise PermissionError(f"Could not read quota workbook. Close it in Excel/OneDrive and try again: {quota_path}") from exc
+    base_quotas = [
+        BaseQuota(q.label, q.code, q.split, q.gender, q.target)
+        for q in scraped.exact_quotas
+        if q.section.casefold() == "base sample" and q.category.casefold() == "region"
+    ]
+    other_cells = [q for q in scraped.exact_quotas if not (
+        q.section.casefold() == "base sample" and q.category.casefold() == "region")]
+    target_total = sum(q.target for q in base_quotas)
+    range_quotas = []
+    for q in scraped.limit_quotas:
+        minimum_share, maximum_share = q.minimum_share, q.maximum_share
+        if minimum_share is None and q.minimum is not None and target_total:
+            minimum_share = q.minimum / target_total
+        if maximum_share is None and q.maximum is not None and target_total:
+            maximum_share = q.maximum / target_total
+        minimum, maximum = q.minimum, q.maximum
+        if minimum is None and minimum_share is not None and target_total:
+            minimum = int(round(minimum_share * target_total))
+        if maximum is None and maximum_share is not None and target_total:
+            maximum = int(round(maximum_share * target_total))
+        range_quotas.append(RangeQuota(
+            category=q.category, label=q.label, minimum=minimum, maximum=maximum,
+            scope="base" if q.section.casefold() == "base sample" else "all",
+            minimum_share=minimum_share, maximum_share=maximum_share,
+        ))
+    notes = [f"{note}" for note in getattr(scraped, "notes", [])]
+    if other_cells:
+        sections = sorted({q.section for q in other_cells})
+        notes.append(f"{len(other_cells)} oversample/other cell(s) not checked: {', '.join(sections)}")
+    if not base_quotas and not range_quotas:
+        return _legacy_quota_spec(quota_path)
+    return QuotaSpec(base_quotas=base_quotas, range_quotas=range_quotas, target_total=target_total, notes=notes)
+
+
 def normalized_quota_spec(spec: QuotaSpec) -> QuotaSpec:
-    return QuotaSpec(
+    return replace(
+        spec,
         base_quotas=list(spec.base_quotas),
         range_quotas=list(spec.range_quotas),
         target_total=sum(quota.target for quota in spec.base_quotas),
@@ -230,9 +283,13 @@ def quota_spec_to_dict(spec: QuotaSpec) -> dict:
                 "sample_column": quota.sample_column,
                 "match_values": quota.match_values,
                 "scope": quota.scope,
+                "minimum_share": quota.minimum_share,
+                "maximum_share": quota.maximum_share,
             }
             for quota in normalized.range_quotas
         ],
+        "gender_codes": dict(normalized.gender_codes),
+        "notes": list(normalized.notes),
     }
 
 
@@ -274,11 +331,16 @@ def quota_spec_from_dict(data: object) -> QuotaSpec:
                 sample_column=norm_text(item.get("sample_column")),
                 match_values=norm_text(item.get("match_values")),
                 scope="all" if norm_key(item.get("scope")) == "all" else "base",
+                minimum_share=number_value(item.get("minimum_share")),
+                maximum_share=number_value(item.get("maximum_share")),
             )
         )
 
+    gender_codes = data.get("gender_codes") if isinstance(data.get("gender_codes"), dict) else {}
+    notes = [norm_text(note) for note in data.get("notes", []) if norm_text(note)]
     return normalized_quota_spec(
-        QuotaSpec(base_quotas=base_quotas, range_quotas=range_quotas, target_total=0)
+        QuotaSpec(base_quotas=base_quotas, range_quotas=range_quotas, target_total=0,
+                  gender_codes={norm_text(k): norm_text(v) for k, v in gender_codes.items()}, notes=notes)
     )
 
 
@@ -311,11 +373,13 @@ def suggest_column_mapping(df: pd.DataFrame) -> dict[str, str]:
 
 
 def required_column_roles_for_spec(spec: QuotaSpec) -> tuple[str, ...]:
+    """Region and gender for the base grid; the split columns only when its cells have
+    splits (a job without split samples has none in its data)."""
     roles: list[str] = []
     if spec.base_quotas:
-        roles.extend(["region", "gender", "split_ab", "split_cd"])
-    if any(not quota.sample_column for quota in spec.range_quotas):
-        roles.append("race")
+        roles.extend(["region", "gender"])
+        if any(quota.split for quota in spec.base_quotas):
+            roles.extend(["split_ab", "split_cd"])
     return tuple(roles)
 
 
@@ -392,6 +456,8 @@ def race_match(series: pd.Series, label: str) -> pd.Series:
         return clean.isin({"w", "white", "1"})
     if key == "black":
         return clean.isin({"b", "black", "2"})
+    if key == "asian":
+        return clean.isin({"a", "asian"})
     if key in {"hispanic", "latino"}:
         return clean.isin({"h", "hispanic", "latino", "3"})
     return clean == key
@@ -402,10 +468,37 @@ def quota_match_values(value: str, fallback: str) -> list[str]:
     return [norm_key(part) for part in re.split(r"[,;|]", raw) if norm_text(part)]
 
 
+RANGE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*$")
+OPEN_RANGE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*\+\s*$")
+
+
 def generic_quota_match(series: pd.Series, values: Sequence[str]) -> pd.Series:
-    wanted = {norm_key(value) for value in values if norm_text(value)}
+    """Rows whose value is one of ``values``. A value "1-3" or "65+" is a numeric range
+    (codes 1 to 3; an age column's 65 and over); anything else matches exactly."""
+    exact: set[str] = set()
+    ranges: list[tuple[float, float]] = []
+    for value in values:
+        text = norm_text(value)
+        if not text:
+            continue
+        bounded, open_ended = RANGE_RE.match(text), OPEN_RANGE_RE.match(text)
+        if bounded:
+            ranges.append((float(bounded.group(1)), float(bounded.group(2))))
+        elif open_ended:
+            ranges.append((float(open_ended.group(1)), float("inf")))
+        else:
+            exact.add(norm_key(text))
     clean = series.map(lambda value: norm_key(as_code(value)))
-    return clean.isin(wanted)
+    matched = clean.isin(exact)
+    if ranges:
+        numbers = series.map(number_value)
+        in_range = numbers.map(lambda n: n is not None and any(low <= n <= high for low, high in ranges))
+        matched = matched | in_range.astype(bool)
+    return matched
+
+
+def format_share(share: Optional[float]) -> str:
+    return "" if share is None else f"{share * 100:.0f}%"
 
 
 def stype_label(value: object) -> str:
@@ -420,11 +513,13 @@ def stype_label(value: object) -> str:
 
 
 def format_limit(quota: RangeQuota) -> str:
+    """'min 11% (44)', 'max 95% (380)', or counts alone when the workbook gives no share."""
     parts: list[str] = []
-    if quota.minimum is not None:
-        parts.append(f"min {quota.minimum}")
-    if quota.maximum is not None:
-        parts.append(f"max {quota.maximum}")
+    for word, count, share in (("min", quota.minimum, quota.minimum_share), ("max", quota.maximum, quota.maximum_share)):
+        if share is not None:
+            parts.append(f"{word} {format_share(share)}" + (f" ({count})" if count is not None else ""))
+        elif count is not None:
+            parts.append(f"{word} {count}")
     return " / ".join(parts)
 
 
@@ -472,22 +567,22 @@ def check_sample_against_quota(
         messages.append("No stype column found; base quota cells include all sample rows.")
 
     rows: list[CheckRow] = []
+    has_splits = any(quota.split for quota in spec.base_quotas)
     if spec.base_quotas:
         work["_quota_region_code"] = work[region_col].map(as_code)
-        work["_quota_gender"] = work[gender_col].map(gender_value)
-        work["_quota_split"] = [split_value(ab, cd) for ab, cd in zip(work[num_ab_col], work[num_cd_col])]
+        codes = {norm_key(code): label for code, label in (spec.gender_codes or {}).items()}
+        work["_quota_gender"] = work[gender_col].map(
+            lambda value: codes.get(norm_key(as_code(value))) or gender_value(value))
+        if has_splits:
+            work["_quota_split"] = [split_value(ab, cd) for ab, cd in zip(work[num_ab_col], work[num_cd_col])]
     else:
         messages.append("No base sample quota grid found; region/gender/split mappings are optional.")
 
     for quota in spec.base_quotas:
-        current = int(
-            (
-                base_mask
-                & (work["_quota_region_code"] == quota.region_code)
-                & (work["_quota_gender"] == quota.gender)
-                & (work["_quota_split"] == quota.split)
-            ).sum()
-        )
+        cell = base_mask & (work["_quota_region_code"] == quota.region_code) & (work["_quota_gender"] == quota.gender)
+        if quota.split:
+            cell = cell & (work["_quota_split"] == quota.split)
+        current = int(cell.sum())
         remaining = quota.target - current
         if remaining > 0:
             status = "Open"
@@ -498,15 +593,17 @@ def check_sample_against_quota(
         else:
             status = "Over"
             delta = f"{abs(remaining)} over"
+        group = f"{quota.region} | Split {quota.split} | {quota.gender}" if quota.split else f"{quota.region} | {quota.gender}"
+        split_detail = f"; split={quota.split}" if quota.split else ""
         rows.append(
             CheckRow(
                 "Base Sample",
-                f"{quota.region} | Split {quota.split} | {quota.gender}",
+                group,
                 str(quota.target),
                 current,
                 delta,
                 status,
-                f"regioncode={quota.region_code}; split={quota.split}; gender={quota.gender}",
+                f"{region_col}={quota.region_code}{split_detail}; {gender_col}={quota.gender}",
             )
         )
 
@@ -526,6 +623,7 @@ def check_sample_against_quota(
                 )
             )
 
+    unmatched: list[str] = []
     for quota in spec.range_quotas:
         quota_mask = pd.Series(True, index=work.index) if quota.scope == "all" else base_mask
         if quota.sample_column:
@@ -538,7 +636,9 @@ def check_sample_against_quota(
             current = int(generic_quota_match(work.loc[quota_mask, quota.sample_column], values).sum())
             match_detail = f"{quota.sample_column} matched {', '.join(values)}"
         else:
-            if not race_col:
+            # Without a column of its own only a Race quota can use the mapped Race column.
+            if quota.category.casefold() != "race" or not race_col:
+                unmatched.append(f"{quota.category} / {quota.label}")
                 continue
             race_series = work.loc[quota_mask, race_col]
             if quota.match_values:
@@ -549,19 +649,41 @@ def check_sample_against_quota(
                 current = int(race_match(race_series, quota.label).sum())
                 match_detail = f"{race_col} matched to {quota.label}"
 
+        # Judged on the share of completes so far against the workbook's share of the final
+        # n, so a minimum means something on day 1; the count toward the final is shown too.
+        completes = int(quota_mask.sum())
+        share = current / completes if completes else None
+        total = spec.target_total
+        minimum_share = quota.minimum_share if quota.minimum_share is not None else (
+            quota.minimum / total if quota.minimum is not None and total else None)
+        maximum_share = quota.maximum_share if quota.maximum_share is not None else (
+            quota.maximum / total if quota.maximum is not None and total else None)
         status = "OK"
-        delta = ""
-        if quota.minimum is not None and current < quota.minimum:
-            status = "Under Min"
-            delta = f"{quota.minimum - current} short"
-        if quota.maximum is not None and current > quota.maximum:
-            status = "Over Max"
-            delta = f"{current - quota.maximum} over"
-        if not delta:
-            if quota.maximum is not None:
-                delta = f"{quota.maximum - current} until max"
-            elif quota.minimum is not None:
-                delta = f"{current - quota.minimum} above min"
+        if share is not None and (minimum_share is not None or maximum_share is not None):
+            if minimum_share is not None and share < minimum_share:
+                status = "Under Min"
+                delta = f"{format_share(share)} now, min {format_share(minimum_share)}"
+            elif maximum_share is not None and share > maximum_share:
+                status = "Over Max"
+                delta = f"{format_share(share)} now, max {format_share(maximum_share)}"
+            else:
+                delta = f"{format_share(share)} now"
+            final = quota.minimum if status != "Over Max" and quota.minimum is not None else quota.maximum
+            if final is not None:
+                delta += f"; {current} of {final} for the final"
+        else:
+            delta = ""
+            if quota.minimum is not None and current < quota.minimum:
+                status = "Under Min"
+                delta = f"{quota.minimum - current} short"
+            if quota.maximum is not None and current > quota.maximum:
+                status = "Over Max"
+                delta = f"{current - quota.maximum} over"
+            if not delta:
+                if quota.maximum is not None:
+                    delta = f"{quota.maximum - current} until max"
+                elif quota.minimum is not None:
+                    delta = f"{current - quota.minimum} above min"
         scope_detail = "all sample rows" if quota.scope == "all" else "base sample rows"
         rows.append(
             CheckRow(
@@ -575,13 +697,18 @@ def check_sample_against_quota(
             )
         )
 
+    if unmatched:
+        messages.append(f"{len(unmatched)} min/max quota(s) not matched to a data column, so not checked: "
+                        f"{', '.join(unmatched)}. Set their column and codes in Review / Edit Quotas.")
+    messages.extend(spec.notes)
     if spec.base_quotas:
         unknown_gender = int((work["_quota_gender"] == "Unknown").sum())
-        unknown_split = int((work["_quota_split"] == "").sum())
         if unknown_gender:
             messages.append(f"{unknown_gender} row(s) have unknown gender and were not counted in Men/Women base cells.")
-        if unknown_split:
-            messages.append(f"{unknown_split} row(s) have unknown split and were not counted in split base cells.")
+        if has_splits:
+            unknown_split = int((work["_quota_split"] == "").sum())
+            if unknown_split:
+                messages.append(f"{unknown_split} row(s) have unknown split and were not counted in split base cells.")
 
     return CheckResult(rows=rows, messages=messages, sample_count=len(sample), target_total=spec.target_total)
 

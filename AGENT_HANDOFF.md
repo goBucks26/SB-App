@@ -509,6 +509,18 @@ Required behavior:
 `quota_examples_verification.md` is the human review of the example extraction;
 `quota_examples_extracted.json` is its machine-readable companion.
 
+The desktop checker (`sample_quota_checker_core.load_quota_spec`) reads workbooks
+with the same scraper: the Base Sample Region x gender grid (splits only when the
+workbook has them, so split columns are then required) and every min/max block
+with counts and shares; other exact cells (oversamples) are listed as notes. Its
+min/max rows are judged on the share of completes so far against the workbook's
+share of the final n, with the count toward the final shown beside it.
+`quota_matching.py` guesses each quota's column and codes from the job's Table
+Gen questionnaire JSON (question type, text and answer labels: Q101 age bands
+inside 18-34, Q102 Bachelors/Graduate for "College grad", Q100's codes for
+Men/Women), falling back to data columns (an `age` column by the label's range).
+Guesses fill only quotas without a column and are edited in Review / Edit Quotas.
+
 ## Open-End Coder contract
 
 The production coder is record-level. The imported survey file is read-only,

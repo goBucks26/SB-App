@@ -71,6 +71,8 @@ class QuotaCheckerApp:
         self.column_vars = {role: tk.StringVar() for role, _label, _candidates in COLUMN_ROLES}
         self.mapping_combos: dict[str, ttk.Combobox] = {}
         self.sample_columns: list[str] = []
+        self.sample_df = None
+        self.saved_mapping_roles: set[str] = set()  # column mapping roles the user saved (not re-guessed)
         self.loaded_sample_path = ""
         self.loaded_quota_path = ""
         self.quota_spec: QuotaSpec | None = None
@@ -224,6 +226,36 @@ class QuotaCheckerApp:
             f"{source}: {len(spec.base_quotas)} base cell(s), {len(spec.range_quotas)} min/max quota(s), "
             f"target n={spec.target_total}."
         )
+        if self.sample_columns:
+            self._match_from_questionnaire()
+
+    def _match_from_questionnaire(self) -> None:
+        """Guess each unmatched quota's column and codes, and the gender column and codes,
+        from the job's questionnaire (quota_matching); shown in Messages, editable in
+        Review / Edit Quotas. A saved column mapping is not overridden."""
+        from quota_matching import find_questionnaire, load_questions, suggest_matches
+
+        if self.quota_spec is None or not self.sample_columns:
+            return
+        sample = self.sample_var.get().strip()
+        questionnaire = find_questionnaire(sample)
+        try:
+            questions = load_questions(questionnaire) if questionnaire is not None else []
+        except Exception as exc:
+            questions = []
+            self._show_messages([f"Could not read the questionnaire {questionnaire}: {exc}"])
+        suggestion = suggest_matches(self.quota_spec, self.sample_columns, questions, self.sample_df)
+        self.quota_spec = suggestion.spec
+        for role, column in suggestion.roles.items():
+            if role in self.column_vars and role not in self.saved_mapping_roles:
+                self.column_vars[role].set(column)
+        source = f"questionnaire {questionnaire.name}" if questionnaire is not None else "data columns (no questionnaire found)"
+        lines = [f"Matched quotas from the {source}:"] + [f"  {note}" for note in suggestion.notes]
+        self._show_messages(lines + ["Check or change these in Review / Edit Quotas."])
+
+    def _show_messages(self, lines: list[str]) -> None:
+        self.messages.delete("1.0", tk.END)
+        self.messages.insert(tk.END, "\n".join(lines))
 
     def load_quota_definition(self, show_errors: bool = True, force_xlsx: bool = False) -> bool:
         quota = self.quota_var.get().strip()
@@ -331,6 +363,7 @@ class QuotaCheckerApp:
         suggested = suggest_column_mapping(sample_df)
         selected = dict(suggested)
         source = "Auto-detected"
+        self.saved_mapping_roles = set()
         quota = self.quota_var.get().strip()
         if quota and not force_auto:
             saved = load_saved_mapping(quota, sample)
@@ -341,11 +374,14 @@ class QuotaCheckerApp:
             }
             if usable_saved:
                 selected.update(usable_saved)
+                self.saved_mapping_roles = set(usable_saved)
                 source = "Loaded saved"
 
         self.sample_columns = columns
+        self.sample_df = sample_df
         self.loaded_sample_path = sample
         self._set_mapping_controls(columns, selected)
+        self._match_from_questionnaire()
         prefix = "Loaded saved quota workbook; " if quota_was_loaded else ""
         self.mapping_status_var.set(f"{prefix}{source} mapping from {len(columns)} sample column(s).")
         return True

@@ -96,7 +96,114 @@ class SampleQuotaCheckerTests(unittest.TestCase):
         oversample = [row for row in result.rows if row.section == "Sample Type" and row.group == "Oversample"][0]
         self.assertEqual(oversample.current, 1)
         black = [row for row in result.rows if row.section == "Race" and row.group == "Black"][0]
-        self.assertEqual(black.status, "Under Min")
+        # Judged on the share of completes: 2 of 4 base completes (50%) against a 7% minimum.
+        self.assertEqual(black.status, "OK")
+        self.assertIn("50% now; 2 of 4 for the final", black.delta)
+
+    def test_npa3887_style_workbook_without_splits_reads_every_block(self) -> None:
+        tmp_dir = THIS_DIR / ".tmp_tests"
+        tmp_dir.mkdir(exist_ok=True)
+        quota_path = tmp_dir / "quota_no_splits.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Quotas"
+        ws["A1"] = "NPA9999 Quotas"
+        for col, value in enumerate(["Region", "Region Code", "Men", "Women", "Total"], start=1):
+            ws.cell(3, col).value = value
+        for row, (region, code, men, women) in enumerate((("North", 1, 30, 30), ("South", 2, 20, 20)), start=4):
+            for col, value in enumerate([region, code, men, women, men + women], start=1):
+                ws.cell(row, col).value = value
+        blocks = ((8, "Race", (("White", None, 90, None, 0.9), ("Black", 5, None, 0.05, None))),
+                  (12, "Age", (("18-34", 20, None, 0.2, None), ("65+", None, 30, None, 0.3))),
+                  (16, "Education", (("College grad", None, 45, None, 0.45),)))
+        for row, name, quotas in blocks:
+            for col, value in zip("ABCEFG", (name, "Minimum", "Maximum", name, "Minimum", "Maximum")):
+                ws[f"{col}{row}"] = value
+            for offset, (label, low, high, low_share, high_share) in enumerate(quotas, start=1):
+                ws[f"A{row + offset}"], ws[f"E{row + offset}"] = label, label
+                for col, value in zip("BCFG", (low, high, low_share, high_share)):
+                    if value is not None:
+                        ws[f"{col}{row + offset}"] = value
+        wb.save(quota_path)
+
+        spec = load_quota_spec(quota_path)
+        self.assertEqual(len(spec.base_quotas), 4)
+        self.assertEqual({q.split for q in spec.base_quotas}, {""})
+        self.assertEqual(spec.target_total, 100)
+        by_label = {q.label: q for q in spec.range_quotas}
+        self.assertEqual(set(by_label), {"White", "Black", "18-34", "65+", "College grad"})
+        self.assertEqual((by_label["18-34"].category, by_label["18-34"].minimum, by_label["18-34"].minimum_share),
+                         ("Age", 20, 0.2))
+        self.assertEqual((by_label["College grad"].category, by_label["College grad"].maximum), ("Education", 45))
+
+    def test_questionnaire_guesses_columns_and_codes(self) -> None:
+        from quota_matching import Question, suggest_matches
+
+        questions = [
+            Question("100", "SEX", "gender_binary", (("1", "Male"), ("2", "Female"))),
+            Question("101", "What is your age?", "demographics_age",
+                     (("1", "18-29"), ("2", "30-34"), ("3", "35-49"), ("4", "50-64"), ("5", "65-69"), ("6", "70+"),
+                      ("7", "(Refused)"))),
+            Question("102", "What is the last grade you completed in school?", "demographics_education",
+                     (("3", "Graduated high school"), ("7", "Bachelors degree"), ("8", "Graduate school"),
+                      ("9", "(Don't know/Refused)"))),
+            Question("107", "Race?", "demographics_race_ethnicity",
+                     (("1", "White"), ("2", "Black or African American"), ("3", "Asian"), ("4", "Hispanic or Latino"))),
+        ]
+        spec = QuotaSpec(
+            base_quotas=[BaseQuota("North", "1", "", "Men", 30)],
+            range_quotas=[RangeQuota("Age", "18-34", 20, None), RangeQuota("Age", "65+", None, 30),
+                          RangeQuota("Education", "College grad", None, 45), RangeQuota("Race", "Black", 5, None),
+                          RangeQuota("Party", "Democrat", 1, None),
+                          RangeQuota("Race", "White", None, 9, sample_column="race", match_values="W")],
+            target_total=100,
+        )
+        columns = ["regioncode", "gendergrp", "q100", "q101", "q102", "q107", "race", "age"]
+        suggestion = suggest_matches(spec, columns, questions)
+        matched = {q.label: (q.sample_column, q.match_values) for q in suggestion.spec.range_quotas}
+        self.assertEqual(matched["18-34"], ("q101", "1,2"))
+        self.assertEqual(matched["65+"], ("q101", "5,6"))
+        self.assertEqual(matched["College grad"], ("q102", "7,8"))
+        self.assertEqual(matched["Black"], ("q107", "2"))
+        self.assertEqual(matched["White"], ("race", "W"))  # already set: left alone
+        self.assertEqual(matched["Democrat"], ("", ""))  # no question to match
+        self.assertEqual(suggestion.roles, {"gender": "q100"})
+        self.assertEqual(suggestion.spec.gender_codes, {"1": "Men", "2": "Women"})
+        self.assertTrue(any("Party Democrat: no match" in note for note in suggestion.notes))
+
+        # Without the questionnaire, an age column takes the label's range.
+        fallback = suggest_matches(spec, columns, [])
+        self.assertEqual({q.label: (q.sample_column, q.match_values) for q in fallback.spec.range_quotas}["65+"],
+                         ("age", "65+"))
+
+    def test_mins_and_maxes_are_judged_on_share_of_completes(self) -> None:
+        spec = QuotaSpec(
+            base_quotas=[BaseQuota("North", "1", "", "Men", 30), BaseQuota("North", "1", "", "Women", 30)],
+            range_quotas=[
+                RangeQuota("Age", "18-34", 20, None, "q101", "1,2", minimum_share=0.2),
+                RangeQuota("Age", "65+", None, 30, "age", "65+", maximum_share=0.3),
+                RangeQuota("Education", "College grad", None, 45),  # not matched: skipped with a note
+            ],
+            target_total=60,
+            gender_codes={"1": "Women", "2": "Men"},  # this questionnaire codes women first
+        )
+        sample = pd.DataFrame([
+            {"regioncode": 1, "q100": 2, "q101": 1, "age": 22},
+            {"regioncode": 1, "q100": 2, "q101": 5, "age": 70},
+            {"regioncode": 1, "q100": 1, "q101": 6, "age": 81},
+            {"regioncode": 1, "q100": 1, "q101": 3, "age": 40},
+        ])
+        result = check_sample_against_quota(sample, spec, mapping={"region": "regioncode", "gender": "q100"})
+        rows = {row.group: row for row in result.rows}
+        self.assertEqual(rows["North | Men"].current, 2)  # q100=2 is Men here; no split columns needed
+        self.assertEqual(rows["North | Women"].current, 2)
+        self.assertEqual(rows["18-34"].status, "OK")  # 1 of 4 = 25% against a 20% minimum
+        self.assertEqual(rows["18-34"].delta, "25% now; 1 of 20 for the final")
+        self.assertEqual(rows["18-34"].target, "min 20% (20)")
+        self.assertEqual(rows["65+"].status, "Over Max")  # ages 70 and 81: 50% against a 30% maximum
+        self.assertEqual(rows["65+"].delta, "50% now, max 30%; 2 of 30 for the final")
+        self.assertNotIn("College grad", rows)
+        self.assertTrue(any("Education / College grad" in msg for msg in result.messages))
 
     def test_custom_column_mapping_and_saved_mapping(self) -> None:
         spec = QuotaSpec(
