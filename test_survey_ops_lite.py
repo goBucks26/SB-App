@@ -1077,6 +1077,50 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertIsNone(outcome.trends)  # no merged data: no trend wave
         self.assertFalse((root / "Job" / "Backups").exists())
 
+    def test_qc_results_window_reads_a_qc_run(self) -> None:
+        import qc_results
+
+        qc_dir = self._case_dir() / "NPA9978 Track" / "Job" / "QC" / "20261201_133118"
+        qc_dir.mkdir(parents=True)
+        (qc_dir / "prelim_qc_issues.csv").write_text(
+            "\ufeffIssue ID,Severity,Status,File/source,Exact location,Issue description,Conflicting evidence,"
+            "Recommended fix\n"
+            "QC-001,Minor,Human review,data.csv,q5,Value 9 not a code,9 x 2,Check q5\n"
+            "QC-002,Critical,Confirmed error,NPA9978.job,BANNERS line 12,`qstype` is not a column,1 row,Fix the name\n"
+            "QC-003,Major,Human review,NPA9978.job,TQ11 line 40,`q11` code 4 not a response code,codes 1-3,Check\n",
+            encoding="utf-8")
+        (qc_dir / "prelim_qc_report.md").write_text(
+            "| Input | Path |\n|---|---|\n| WinCross job / TABLES | C:\\job\\NPA9978.job |\n"
+            "| Questionnaire JSON | C:\\tg\\NPA9978JSON.json |\n| Data | C:\\data\\NPA9978ts.csv |\n", encoding="utf-8")
+        results = qc_results.load_qc_results(qc_dir)
+        self.assertEqual(results.counts(), {"Critical": 1, "Major": 1, "Minor": 1})
+        self.assertEqual([i.id for i in results.shown()], ["QC-002", "QC-003", "QC-001"])  # Critical first
+        self.assertEqual([i.id for i in results.shown("Major")], ["QC-003"])
+        self.assertEqual([i.id for i in results.shown(search="QSTYPE")], ["QC-002"])
+        self.assertEqual(results.inputs["Data"], "C:\\data\\NPA9978ts.csv")
+        self.assertEqual(results.when, "Dec 1 13:31")
+        self.assertEqual(qc_results.latest_qc_folder(qc_dir.parents[1]), qc_dir)
+
+    def test_a_current_qc_is_viewed_and_a_stale_one_run_again(self) -> None:
+        import time
+
+        import project_status
+
+        root = self._case_dir() / "NPA9977 Track"
+        qc_dir = root / "Job" / "QC" / "20261201_100000"
+        qc_dir.mkdir(parents=True)
+        issues = qc_dir / "prelim_qc_issues.csv"
+        issues.write_text("Issue ID,Severity\n", encoding="utf-8")
+        (qc_dir / "prelim_qc_report.md").write_text("report", encoding="utf-8")
+        self._write_csv(root / "Data" / "NPA9977ts.csv", [["survnum"], ["1"]])
+        context = core.ProjectContext.from_values("9977", root)
+        now = time.time()
+        os.utime(root / "Data" / "NPA9977ts.csv", (now - 600, now - 600))
+        os.utime(issues, (now - 300, now - 300))
+        self.assertEqual(project_status.current_qc_folder(context), qc_dir)  # View QC
+        os.utime(root / "Data" / "NPA9977ts.csv", (now, now))  # new data after the QC
+        self.assertIsNone(project_status.current_qc_folder(context))  # Run QC again
+
     def test_a_suffixed_survey_id_finds_the_job_numbers_merged_data(self) -> None:
         import project_status
 

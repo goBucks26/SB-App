@@ -46,7 +46,14 @@ from survey_launcher_core import (
     test_output_dir,
 )
 
-from project_status import STATE_LABELS, StatusItem, next_step, project_status, wincross_job_action
+from project_status import (
+    STATE_LABELS,
+    StatusItem,
+    current_qc_folder,
+    next_step,
+    project_status,
+    wincross_job_action,
+)
 
 sys.path.insert(0, str(APP_ROOT / "pipelines" / "common"))
 import brand  # noqa: E402  (Normington Petts colours and logo header)
@@ -186,6 +193,7 @@ class SurveyLauncherApp:
         self.status_items: dict[str, StatusItem] = {}
         self.steps: dict[str, Step] = {}
         self.job_action = "build_job"  # what the WinCross job step's button does
+        self.qc_view_folder: Path | None = None  # a current QC's folder: the QC button views it
         self.tools: tuple[ToolSpec, ...] = ()
         self.test_run_var = tk.BooleanVar(value=bool(self.settings.get("test_run", False)))
         self.test_run_note_var = tk.StringVar(value="")
@@ -304,6 +312,7 @@ class SurveyLauncherApp:
         self.settings["test_run"] = bool(self.test_run_var.get())
         save_launcher_settings(self.settings, self.settings_path)
         self._update_test_run_note()
+        self._refresh_steps()  # e.g. the QC step runs (not views) during a test run
         self.log("Test run on: app outputs go to the project's test folder." if self.test_run_var.get()
                  else "Test run off: apps use their usual output folders.")
 
@@ -431,6 +440,13 @@ class SurveyLauncherApp:
             self.job_action = wincross_job_action(self.context) if self.context is not None else "build_job"
         except Exception:
             self.job_action = "build_job"
+        # A current QC (nothing it checked has changed since) is viewed, not run again.
+        # A test run always runs: its QC goes to PlatformTest.
+        try:
+            self.qc_view_folder = (current_qc_folder(self.context)
+                                   if self.context is not None and not self.test_run_var.get() else None)
+        except Exception:
+            self.qc_view_folder = None
         self.status_items = {item.key: item for item in items}
         upcoming = next_step(items) if items else None
         tree = self.step_tree
@@ -495,6 +511,8 @@ class SurveyLauncherApp:
             label = "Run Step"
         elif step.key == "data":
             label = "Add Data"
+        elif step.key == "qc" and self.qc_view_folder is not None:
+            label = "View QC"
         elif tool is not None:
             label = ACTION_BUTTON_LABELS.get(tool.internal_action, "Open Tool")
         else:
@@ -517,6 +535,11 @@ class SurveyLauncherApp:
             return
         if step.key == "data":
             self.open_data_intake()
+            return
+        if step.key == "qc" and self.qc_view_folder is not None:
+            context = self._require_context()
+            if context is not None:
+                self.show_qc_results(context, self.qc_view_folder)
             return
         tool = self._step_tool(step)
         if tool is not None:
@@ -703,10 +726,19 @@ class SurveyLauncherApp:
         self.log(f"Preliminary QC: {summary}. Report: {report_path}")
         self.status_var.set(f"Preliminary QC: {summary}")
         self._refresh_steps()
+        self.show_qc_results(context, report_path.parent)
+
+    def show_qc_results(self, context: ProjectContext, folder: Path) -> None:
+        """The QC results window for one run's folder, with Run Again."""
+        from qc_results import load_qc_results, show_qc_results
+
         try:
-            open_path(report_path)
-        except Exception:
-            pass
+            results = load_qc_results(folder)
+        except Exception as exc:
+            messagebox.showerror("Preliminary QC", f"Could not read the QC results in {folder}:\n{exc}")
+            return
+        show_qc_results(self.root, results, title=f"Preliminary QC - {context.survey_id}", open_path=open_path,
+                        run_again=lambda: self.run_prelim_qc(context))
 
     def run_trend_tables(self, context: ProjectContext) -> None:
         """Add the merged data's newest wave to the job's "Trend Table - " tables

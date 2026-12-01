@@ -16,7 +16,7 @@ Processing logic remains inside each specialist application or pipeline module.
 | Sample Weighting | Weighting app (`pipelines\weighting\weighting_gui.py`) | `Data` |
 | Trend Table Updater | launcher action (**Update Trends**): adds the merged data's newest wave to the "Trend Table - " tables in `Job\NPA####.job`, see [Trend tables](#trend-tables). The Trend Table Updater window still works on its own for glossary text. | `Job` |
 | Auto Results | Auto Results app | `Data\Partial\Results` or `Data` |
-| Preliminary QC | launcher action over `pipelines\qc_checker\prelim_qc.py`; report in `Job\QC\<timestamp>` | `Job` |
+| Preliminary QC | launcher action over `pipelines\qc_checker\prelim_qc.py`; report in `Job\QC\<timestamp>`. **Run QC** opens a results window (`qc_results.py`): the Critical/Major/Minor counts, the files checked, the issues Critical first with a severity filter and search, and the selected issue's evidence and recommended fix, with Run Again, Open Report, Open CSV and Open Folder. While the latest QC is current (nothing it checked changed since; not in a test run) the step's button is **View QC**, which reopens that window. | `Job` |
 | TOMAS (hidden unless turned on, see below) | TOMAS app | `Qst\Spanish Ver` |
 | Question Browser (**More tools**) | the repository dashboard (`survey_platform_gui.py --tab "Question Browser"`), opened on its Question Browser tab | project root |
 
@@ -191,7 +191,7 @@ and TOMAS while it is turned on. The browser workbench
 (`run_survey_browser.bat`) still runs on its own but is not in the launcher.
 
 Select a step, then use the main button (Run Startup, Run Table Gen / Build Job /
-Update Trends, Add Data, Open Tool, Run QC, or Open for a check-only step) or double-click the row.
+Update Trends, Add Data, Open Tool, Run QC / View QC, or Open for a check-only step) or double-click the row.
 **Open Folder** opens the step's working folder.
 
 Each step's status is read from the project's files, so nothing is ticked by

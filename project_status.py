@@ -306,6 +306,15 @@ def qc_status(context: ProjectContext) -> StatusItem:
     return StatusItem("qc", "Preliminary QC", state, f"{_when(issues_csv)}: {found}", report, "prelim_qc")
 
 
+def current_qc_folder(context: ProjectContext) -> Path | None:
+    """The latest QC run's folder (Job\\QC\\<timestamp>) when nothing it checked has
+    changed since, so its results can be viewed rather than run again; else None."""
+    status = qc_status(context)
+    if status.path is None or "re-run" in status.summary:
+        return None
+    return status.path.parent
+
+
 _WAVE_CACHE: dict[Path, tuple[float, int]] = {}
 
 
