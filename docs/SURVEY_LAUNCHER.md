@@ -1,8 +1,9 @@
 # Survey Launcher
 
 The Survey Launcher is the single starting point for daily work. It selects an
-existing survey folder and opens every workflow from one list. Processing logic
-remains inside each specialist application or pipeline module.
+existing survey folder and lists the job's steps in one list, by phase (see
+[Job steps](#job-steps)): each row shows where the step stands and runs its tool.
+Processing logic remains inside each specialist application or pipeline module.
 
 | Workflow | Runs as | Working folder |
 |---|---|---|
@@ -16,8 +17,7 @@ remains inside each specialist application or pipeline module.
 | Auto Results | Auto Results app | `Data\Partial\Results` or `Data` |
 | Preliminary QC | launcher action over `pipelines\qc_checker\prelim_qc.py`; report in `Job\QC\<timestamp>` | `Job` |
 | TOMAS (hidden unless turned on, see below) | TOMAS app | `Qst\Spanish Ver` |
-| Repository & Question Browser | full dashboard (`survey_platform_gui.py`) | project root |
-| Browser Workbench | `run_survey_browser.bat` | project root |
+| Question Browser (**More tools**) | the repository dashboard (`survey_platform_gui.py --tab "Question Browser"`), opened on its Question Browser tab | project root |
 
 While an app opened from the launcher is still open, a small figure in
 Normington blue runs at the right of the launcher's header, next to
@@ -74,28 +74,43 @@ end's wording and lead-in question from Table Gen's questionnaire file
 (`Job\Table Gen\*JSON.json`, found from the session's own job folder, or a
 test run's folder). See `pipelines\open_end_coder\README.md`.
 
-## Project status panel
+## Job steps
 
-Above the workflow list, the launcher shows where the selected project stands.
-Every line is read from the project's files, so nothing is ticked by hand and
-it cannot drift out of date. Lines are Done, To do, Check (an input changed
-after the step ran), or `-` (not used in this project), and "Next:" names the
-first Check, else the first To do. Double-click a To do or Check line to open
-its tool, or any other line to open its file.
+The launcher's one list holds the job's steps under three phase headings:
+
+| Phase | Steps |
+|---|---|
+| Setup | Project Startup, Table Gen, WinCross job |
+| Fielding | Data, Quota check, Merge (trend), Open ends, Preliminary QC |
+| Delivery | Weighting, Trend tables, Auto Results, Final deliverables |
+
+Tools that are not job steps are under **More tools**: the Question Browser,
+and TOMAS while it is turned on. The browser workbench
+(`run_survey_browser.bat`) still runs on its own but is not in the launcher.
+
+Select a step, then use the main button (Run Startup, Run Table Gen, Add Data,
+Open Tool, Run QC, or Open for a check-only step) or double-click the row.
+**Open Folder** opens the step's working folder.
+
+Each step's status is read from the project's files, so nothing is ticked by
+hand and it cannot drift out of date. Lines are Done, To do, Check (an input
+changed after the step ran), or `-` (not used in this project); a step with no
+status check (Quota check, Weighting, Trend tables, Auto Results) shows where
+its app opens. "Next:" names the first Check, else the first To do, and that
+row is in bold.
 
 | Step | Read from | Check when |
 |---|---|---|
-| Final questionnaire | Qst Final vs. `Job\Table Gen` copy (Project Startup's content comparison) | Qst holds a newer, different Final |
+| Project Startup | Qst Final vs. `Job\Table Gen` copy (Project Startup's content comparison) | Qst holds a newer, different Final |
 | Table Gen | `Job\Table Gen\*TABLES.autogen.txt` | the questionnaire changed after the tables were generated |
 | WinCross job | `Job\NPA####.job` | |
-| Data | `Data\NPA####*.csv` | |
+| Data | `Data\NPA####*.csv`, and the highest Day N in `Data\Partial\*Day N*.docx` (adding a data zip makes that day's partial) | |
 | Merge (trend) | `Data\Merge\merge_runs`, `Data\NPA####ts*.csv`, carry-over review file | current data delivered after the last merge |
 | Open ends | `*.oe_session.sqlite` under `Data` (read-only): latest-wave coded / total | |
-| Daily partials | `Data\Partial\*Day N*.docx` | |
 | Preliminary QC | newest `Job\QC\*\prelim_qc_issues.csv` | data or job changed after the QC, or critical issues |
 | Final deliverables | `Results`, `Tab`, `Cover` DOCX in the project folder | |
 
-Double-clicking the **Data** line opens an "Add data files" window
+Running the **Data** step (Add Data) opens an "Add data files" window
 (`data_intake.py`) with two boxes; drag a file from Explorer onto each, or use
 Browse, then Add Files. Files are copied, never moved.
 
@@ -220,7 +235,7 @@ sample-balanced trend file (`NPA####tsSB.csv`, else its one other
 `NPA####ts...sb` file such as `NPA3864tsRRsb.csv`, ignoring backups; with
 several candidates none is copied and the log says so). This only happens when
 startup creates the folder, and never overwrites a file. Until the first merge runs, the
-status panel's Merge (trend) line is then To do ("Trend merge not run yet
+step list's Merge (trend) line is then To do ("Trend merge not run yet
 (earlier job: ...)") instead of `-`.
 
 Existing folders and their contents are preserved. A job that already keeps its

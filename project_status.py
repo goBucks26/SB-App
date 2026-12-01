@@ -128,14 +128,26 @@ def _data_files(context: ProjectContext) -> tuple[Path | None, Path | None, list
     return current, timeseries, files
 
 
+def _latest_day(context: ProjectContext) -> int | None:
+    """The highest Day N among Data\\Partial's Day documents (Data intake makes one per zip)."""
+    partial = resolve_relative_directory(context.project_root, ("Data", "Partial"))
+    days = [int(match.group(1)) for p in _glob(partial, "*.docx") if (match := DAY_RE.search(p.stem))]
+    return max(days) if days else None
+
+
 def data_status(context: ProjectContext) -> StatusItem:
+    """The Data step, with the field day it has reached: adding a data zip also
+    makes that day's Day N partial document, so the two are one step."""
     current, timeseries, files = _data_files(context)
     newest = _newest(files)
     if newest is None:
         return StatusItem("data", "Data", TODO,
                           f"No {context.survey_id} data in Data yet (double-click to add the report and zip)",
                           resolve_relative_directory(context.project_root, ("Data",)))
-    parts = [f"{current.name} {_when(current)}"] if current is not None else []
+    day = _latest_day(context)
+    parts = [f"Day {day}" if day is not None else "no Day partials yet"]
+    if current is not None:
+        parts.append(f"{current.name} {_when(current)}")
     if newest is not current:
         parts.append(f"newest {newest.name} {_when(newest)}")
     return StatusItem("data", "Data", DONE, "; ".join(parts), newest)
@@ -239,17 +251,6 @@ def qc_status(context: ProjectContext) -> StatusItem:
     return StatusItem("qc", "Preliminary QC", state, f"{_when(issues_csv)}: {found}", report, "prelim_qc")
 
 
-def partials_status(context: ProjectContext) -> StatusItem:
-    partial = resolve_relative_directory(context.project_root, ("Data", "Partial"))
-    days = [p for p in _glob(partial, "*.docx") if DAY_RE.search(p.stem)]
-    newest = _newest(days)
-    if newest is None:
-        return StatusItem("partials", "Daily partials", INFO, "No Day partials yet", partial, "auto_results")
-    day = max(int(DAY_RE.search(p.stem).group(1)) for p in days)
-    return StatusItem("partials", "Daily partials", DONE, f"Up to Day {day} (latest {newest.name}, {_when(newest)})",
-                      newest, "auto_results")
-
-
 def deliverables_status(context: ProjectContext) -> StatusItem:
     kinds = ("Results", "Tab", "Cover")
     found = []
@@ -277,7 +278,6 @@ STATUS_READERS = (
     data_status,
     merge_status,
     open_end_status,
-    partials_status,
     qc_status,
     deliverables_status,
 )

@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import threading
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,8 +20,8 @@ from tkinter import filedialog, messagebox, ttk
 from survey_launcher_core import (
     APP_ROOT,
     SETTINGS_PATH,
-    TOOLS,
     active_tools,
+    ensure_relative_directory,
     ProjectContext,
     ToolSpec,
     inspect_project_startup,
@@ -43,6 +44,43 @@ from project_status import STATE_LABELS, StatusItem, next_step, project_status
 
 sys.path.insert(0, str(APP_ROOT / "pipelines" / "common"))
 import brand  # noqa: E402  (Normington Petts colours and logo header)
+
+@dataclass(frozen=True)
+class Step:
+    """A row of the launcher's step list. Its status is project_status's item with
+    the same key (none for a tool-only step); tool_key is the TOOLS entry it runs
+    ("" for Data, which opens Data intake, and for check-only steps)."""
+
+    key: str
+    label: str
+    tool_key: str = ""
+
+
+# The job in order, by phase. Data covers the Day N partials too: adding a data
+# zip makes that day's partial document.
+JOB_PHASES: tuple[tuple[str, tuple[Step, ...]], ...] = (
+    ("Setup", (
+        Step("questionnaire", "Project Startup", "project_startup"),
+        Step("table_gen", "Table Gen", "wincross"),
+        Step("wincross_job", "WinCross job"),
+    )),
+    ("Fielding", (
+        Step("data", "Data"),
+        Step("quota_checker", "Quota check", "quota_checker"),
+        Step("merge", "Merge (trend)", "table_merger"),
+        Step("open_ends", "Open ends", "open_end_coder"),
+        Step("qc", "Preliminary QC", "prelim_qc"),
+    )),
+    ("Delivery", (
+        Step("weighting", "Weighting", "weighting"),
+        Step("trend_table_updater", "Trend tables", "trend_table_updater"),
+        Step("auto_results", "Auto Results", "auto_results"),
+        Step("deliverables", "Final deliverables"),
+    )),
+)
+# Tools that are not job steps, under "More tools" (TOMAS only while turned on).
+MORE_TOOLS = ("dashboard", "tomas")
+PHASE_PREFIX = "phase:"
 
 ACTION_BUTTON_LABELS = {
     "project_startup": "Run Startup",
@@ -134,6 +172,8 @@ class SurveyLauncherApp:
         self.status_var = tk.StringVar(value="Select a survey and project folder.")
         self.next_step_var = tk.StringVar(value="Select a project to see its status.")
         self.status_items: dict[str, StatusItem] = {}
+        self.steps: dict[str, Step] = {}
+        self.tools: tuple[ToolSpec, ...] = ()
         self.test_run_var = tk.BooleanVar(value=bool(self.settings.get("test_run", False)))
         self.test_run_note_var = tk.StringVar(value="")
         self.running_tools: list[tuple[str, Any]] = []  # (label, process) opened from here and still open
@@ -141,7 +181,7 @@ class SurveyLauncherApp:
 
         self._build_ui()
         self._refresh_recent_projects()
-        self._refresh_tools()
+        self._refresh_steps()
         self._update_test_run_note()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         stale = stale_packaged_apps(self.app_root)
@@ -186,58 +226,50 @@ class SurveyLauncherApp:
         self.test_run_label.grid(row=3, column=1, columnspan=3, sticky="ew", pady=(4, 0))
         project.columnconfigure(2, weight=1)
 
-        status_frame = ttk.LabelFrame(shell, text="Project status", padding=8)
-        status_frame.pack(fill=tk.X, pady=(10, 0))
-        status_bar = ttk.Frame(status_frame)
-        status_bar.pack(fill=tk.X, pady=(0, 6))
-        ttk.Label(status_bar, textvariable=self.next_step_var, font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
-        ttk.Button(status_bar, text="Refresh Status", command=self._refresh_status).pack(side=tk.RIGHT)
-        self.status_tree = ttk.Treeview(
-            status_frame,
+        # One list of the job's steps, by phase: each row shows where the step
+        # stands (read from the project's files) and runs its tool.
+        steps_frame = ttk.LabelFrame(shell, text="Job steps", padding=8)
+        steps_frame.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        steps_bar = ttk.Frame(steps_frame)
+        steps_bar.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(steps_bar, textvariable=self.next_step_var, font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        ttk.Button(steps_bar, text="Refresh Status", command=self._refresh_steps).pack(side=tk.RIGHT)
+        tree_row = ttk.Frame(steps_frame)
+        tree_row.pack(fill=tk.BOTH, expand=True)
+        self.step_tree = ttk.Treeview(
+            tree_row,
             columns=("state", "detail"),
             show="tree headings",
             selectmode="browse",
-            height=9,
+            height=16,
         )
-        self.status_tree.heading("#0", text="Step")
-        self.status_tree.heading("state", text="Status")
-        self.status_tree.heading("detail", text="Details (double-click to open)")
-        self.status_tree.column("#0", width=170, minwidth=140, stretch=False)
-        self.status_tree.column("state", width=70, minwidth=60, stretch=False)
-        self.status_tree.column("detail", width=560, minwidth=260, stretch=True)
-        self.status_tree.tag_configure("attention", foreground="#b45309")
-        self.status_tree.tag_configure("todo", foreground="#1d4ed8")
-        self.status_tree.tag_configure("done", foreground="#15803d")
-        self.status_tree.tag_configure("info", foreground="#6b7280")
-        self.status_tree.pack(fill=tk.X)
-        self.status_tree.bind("<Double-1>", lambda _event: self.open_status_item())
-
-        tools_frame = ttk.LabelFrame(shell, text="Workflow", padding=8)
-        tools_frame.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
-        self.tool_tree = ttk.Treeview(
-            tools_frame,
-            columns=("folder", "status"),
-            show="tree headings",
-            selectmode="browse",
-            height=8,
-        )
-        self.tool_tree.heading("#0", text="Tool")
-        self.tool_tree.heading("folder", text="Working folder")
-        self.tool_tree.heading("status", text="Status")
-        self.tool_tree.column("#0", width=250, minwidth=190, stretch=True)
-        self.tool_tree.column("folder", width=360, minwidth=220, stretch=True)
-        self.tool_tree.column("status", width=190, minwidth=150, stretch=False)
-        self.tool_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar = ttk.Scrollbar(tools_frame, orient=tk.VERTICAL, command=self.tool_tree.yview)
+        self.step_tree.heading("#0", text="Step")
+        self.step_tree.heading("state", text="Status")
+        self.step_tree.heading("detail", text="Details (double-click to run the step)")
+        self.step_tree.column("#0", width=190, minwidth=160, stretch=False)
+        self.step_tree.column("state", width=70, minwidth=60, stretch=False)
+        self.step_tree.column("detail", width=560, minwidth=260, stretch=True)
+        self.step_tree.tag_configure("attention", foreground="#b45309")
+        self.step_tree.tag_configure("todo", foreground="#1d4ed8")
+        self.step_tree.tag_configure("done", foreground="#15803d")
+        self.step_tree.tag_configure("info", foreground="#6b7280")
+        self.step_tree.tag_configure("phase", foreground=brand.INK, font=(brand.FONT, 9, "bold"))
+        self.step_tree.tag_configure("next", font=(brand.FONT, 9, "bold"))
+        self.step_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar = ttk.Scrollbar(tree_row, orient=tk.VERTICAL, command=self.step_tree.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tool_tree.configure(yscrollcommand=scrollbar.set)
-        self.tool_tree.bind("<<TreeviewSelect>>", self._tool_selected)
-        self.tool_tree.bind("<Double-1>", lambda _event: self.launch_selected_tool())
+        self.step_tree.configure(yscrollcommand=scrollbar.set)
+        self.step_tree.bind("<<TreeviewSelect>>", self._step_selected)
+        self.step_tree.bind("<Double-1>", self._step_double_clicked)
 
         selected = ttk.Frame(shell)
-        selected.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0), before=tools_frame)
-        ttk.Button(selected, text="Open Folder", command=self.open_tool_folder).pack(side=tk.RIGHT)
-        self.launch_button = ttk.Button(selected, text="Open Tool", command=self.launch_selected_tool,
+        selected.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0), before=steps_frame)
+        more_button = ttk.Menubutton(selected, text="More tools ▾")
+        self.more_menu = tk.Menu(more_button, tearoff=False)
+        more_button.configure(menu=self.more_menu)
+        more_button.pack(side=tk.LEFT)
+        ttk.Button(selected, text="Open Folder", command=self.open_step_folder).pack(side=tk.RIGHT)
+        self.launch_button = ttk.Button(selected, text="Open Tool", command=self.run_selected_step,
                                         style="Accent.TButton")
         self.launch_button.pack(side=tk.RIGHT, padx=(0, 8))
 
@@ -246,7 +278,7 @@ class SurveyLauncherApp:
         self.log_text = tk.Text(log_frame, height=4, wrap=tk.WORD, state=tk.DISABLED)
         self.log_text.pack(fill=tk.BOTH, expand=True)
 
-        # The bottom rows are packed ahead of the workflow list, so the list is what shrinks on a small screen.
+        # The bottom rows are packed ahead of the step list, so the list is what shrinks on a small screen.
         ttk.Label(shell, textvariable=self.status_var, anchor="w").pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0), before=log_frame)
 
     def _test_run_changed(self) -> None:
@@ -304,7 +336,7 @@ class SurveyLauncherApp:
         self.project_root_var.set(str(context.project_root))
         self.settings = remember_project(context, settings_path=self.settings_path)
         self._refresh_recent_projects()
-        self._refresh_tools()
+        self._refresh_steps()
         self.status_var.set(f"Using {context.survey_id}: {context.project_root}")
         self._update_test_run_note()
         return context
@@ -348,94 +380,127 @@ class SurveyLauncherApp:
         self.project_root_var.set(selected["project_root"])
         self._activate_context(confirm_warning=False)
 
-    def _refresh_status(self) -> None:
-        """Re-read the project's files; nothing here is ticked by hand."""
-        self.status_tree.delete(*self.status_tree.get_children())
-        self.status_items.clear()
+    def _tool_note(self, tool: ToolSpec) -> str:
+        """Details for a step with no status check: where its app opens, or why it can't."""
         if self.context is None:
-            self.next_step_var.set("Select a project to see its status.")
-            return
-        items = project_status(self.context)
-        for item in items:
-            self.status_items[item.key] = item
-            self.status_tree.insert(
-                "", tk.END, iid=item.key, text=item.label,
-                values=(STATE_LABELS[item.state], item.summary), tags=(item.state,),
-            )
-        upcoming = next_step(items)
-        self.next_step_var.set(
-            f"Next: {upcoming.label} - {upcoming.summary}" if upcoming else "Next: nothing outstanding"
-        )
+            return "Select a project"
+        if not tool.internal_action:
+            try:
+                resolve_tool_entry(tool, self.app_root)
+            except (FileNotFoundError, ValueError):
+                return "App unavailable"
+        existing = self.context.existing_work_dir(tool)
+        if existing is not None:
+            return f"Opens in {self.context.relative_display(existing)}"
+        if tool.create_on_launch:
+            return f"Opens in {tool.folder_label} (created when opened)"
+        return "Run Project Startup first"
 
-    def open_status_item(self) -> None:
-        selected = self.status_tree.selection()
-        item = self.status_items.get(str(selected[0])) if selected else None
-        if item is None:
+    def _refresh_steps(self) -> None:
+        """Re-read the project's files into the step list; nothing here is ticked by hand."""
+        selected = self.selected_step_key()
+        self.tools = active_tools(self.app_root)
+        tools = {tool.key: tool for tool in self.tools}
+        items = project_status(self.context) if self.context is not None else []
+        self.status_items = {item.key: item for item in items}
+        upcoming = next_step(items) if items else None
+        tree = self.step_tree
+        tree.delete(*tree.get_children())
+        self.steps = {}
+        for phase, steps in JOB_PHASES:
+            parent = tree.insert("", tk.END, iid=PHASE_PREFIX + phase, text=phase, open=True, tags=("phase",))
+            for step in steps:
+                if step.tool_key and step.tool_key not in tools:
+                    continue  # an optional tool that is turned off
+                item = self.status_items.get(step.key)
+                if item is not None:
+                    values, tags = (STATE_LABELS[item.state], item.summary), (item.state,)
+                elif step.tool_key and self.context is not None:
+                    values, tags = ("", self._tool_note(tools[step.tool_key])), ("info",)
+                else:
+                    values, tags = ("", "Select a project"), ("info",)
+                if upcoming is not None and upcoming.key == step.key:
+                    tags += ("next",)
+                self.steps[step.key] = step
+                tree.insert(parent, tk.END, iid=step.key, text=step.label, values=values, tags=tags)
+        if self.context is None:
+            self.next_step_var.set("Select a project to see where it stands.")
+        elif upcoming is not None:
+            label = self.steps[upcoming.key].label if upcoming.key in self.steps else upcoming.label
+            self.next_step_var.set(f"Next: {label} - {upcoming.summary}")
+        else:
+            self.next_step_var.set("Next: nothing outstanding")
+        target = selected if selected in self.steps else (
+            upcoming.key if upcoming is not None and upcoming.key in self.steps else next(iter(self.steps), "")
+        )
+        if target:
+            tree.selection_set(target)
+            tree.focus(target)
+            tree.see(target)
+        self._step_selected()
+        self.more_menu.delete(0, tk.END)
+        for key in MORE_TOOLS:
+            if key in tools:
+                self.more_menu.add_command(label=tools[key].label, command=lambda tool=tools[key]: self.open_tool(tool))
+
+    def selected_step_key(self) -> str:
+        selected = self.step_tree.selection() if hasattr(self, "step_tree") else ()
+        key = str(selected[0]) if selected else ""
+        return "" if key.startswith(PHASE_PREFIX) else key
+
+    def selected_step(self) -> Step | None:
+        return self.steps.get(self.selected_step_key())
+
+    def _step_tool(self, step: Step | None) -> ToolSpec | None:
+        if step is None or not step.tool_key:
+            return None
+        return next((tool for tool in self.tools if tool.key == step.tool_key), None)
+
+    def _step_selected(self, _event: tk.Event[Any] | None = None) -> None:
+        step = self.selected_step()
+        tool = self._step_tool(step)
+        if step is None:
+            label = "Run Step"
+        elif step.key == "data":
+            label = "Add Data"
+        elif tool is not None:
+            label = ACTION_BUTTON_LABELS.get(tool.internal_action, "Open Tool")
+        else:
+            label = "Open"
+        self.launch_button.configure(text=label, state=tk.NORMAL if step is not None else tk.DISABLED)
+
+    def _step_double_clicked(self, event: tk.Event[Any]) -> str | None:
+        row = self.step_tree.identify_row(event.y)
+        if not row or row.startswith(PHASE_PREFIX):
+            return None  # a phase heading folds and unfolds as usual
+        self.run_selected_step()
+        return "break"
+
+    def run_selected_step(self) -> None:
+        """The step's action: Data adds the day's files, a step with a tool runs or
+        opens it, and a check-only step (WinCross job, final deliverables) opens its file."""
+        step = self.selected_step()
+        if step is None:
+            messagebox.showerror("Survey Launcher", "Select a step first.")
             return
-        if item.key == "data":
+        if step.key == "data":
             self.open_data_intake()
             return
-        tool_keys = {tool.key for tool in self.tools}
-        if item.state in {"todo", "attention"} and item.tool_key in tool_keys:
-            self.tool_tree.selection_set(item.tool_key)
-            self.tool_tree.focus(item.tool_key)
-            self._tool_selected()
-            self.launch_selected_tool()
+        tool = self._step_tool(step)
+        if tool is not None:
+            self.open_tool(tool)
             return
-        if item.path is not None:
-            try:
-                open_path(item.path)
-                self.log(f"Opened {item.path}")
-            except Exception as exc:
-                messagebox.showerror("Survey Launcher", str(exc))
-
-    def _refresh_tools(self) -> None:
-        selected = self.selected_tool_key()
-        self.tool_tree.delete(*self.tool_tree.get_children())
-        self.tools = active_tools(self.app_root)
-        for tool in self.tools:
-            folder = tool.folder_label
-            status = "Select project"
-            if self.context is not None:
-                if tool.internal_action == "project_startup":
-                    folder = "."
-                    status = inspect_project_startup(self.context).status_label
-                elif tool.internal_action:
-                    existing = self.context.existing_work_dir(tool)
-                    folder = self.context.relative_display(existing) if existing is not None else folder
-                    status = "Ready" if existing is not None else "Run Project Startup"
-                else:
-                    existing = self.context.existing_work_dir(tool)
-                    if existing is not None:
-                        folder = self.context.relative_display(existing)
-                        status = "Ready"
-                    elif tool.create_on_launch:
-                        status = "Creates on launch"
-                    else:
-                        status = "Run Project Startup"
-                    try:
-                        resolve_tool_entry(tool, self.app_root)
-                    except (FileNotFoundError, ValueError):
-                        status = "App unavailable"
-            self.tool_tree.insert("", tk.END, iid=tool.key, text=tool.label, values=(folder, status))
-        target = selected if selected in {tool.key for tool in self.tools} else self.tools[0].key
-        self.tool_tree.selection_set(target)
-        self.tool_tree.focus(target)
-        self._tool_selected()
-        self._refresh_status()
-
-    def selected_tool_key(self) -> str:
-        selected = self.tool_tree.selection() if hasattr(self, "tool_tree") else ()
-        return str(selected[0]) if selected else ""
-
-    def selected_tool(self) -> ToolSpec | None:
-        key = self.selected_tool_key()
-        return next((tool for tool in self.tools if tool.key == key), None)
-
-    def _tool_selected(self, _event: tk.Event[Any] | None = None) -> None:
-        tool = self.selected_tool()
-        label = ACTION_BUTTON_LABELS.get(tool.internal_action, "Open Tool") if tool is not None else "Open Tool"
-        self.launch_button.configure(text=label)
+        if self._require_context() is None:
+            return
+        item = self.status_items.get(step.key)
+        if item is None or item.path is None:
+            messagebox.showinfo("Survey Launcher", f"{step.label}: nothing to open yet.")
+            return
+        try:
+            open_path(item.path)
+            self.log(f"Opened {item.path}")
+        except Exception as exc:
+            messagebox.showerror("Survey Launcher", str(exc))
 
     def open_data_intake(self) -> None:
         """Data step: drop the field report (to Reports) and the data zip (to Data)."""
@@ -446,7 +511,7 @@ class SurveyLauncherApp:
             return
         dialog = DataIntakeDialog(self.root, context, log=self.log)
         self.root.wait_window(dialog)
-        self._refresh_status()
+        self._refresh_steps()
 
     def _require_context(self) -> ProjectContext | None:
         fields_changed = (
@@ -458,11 +523,7 @@ class SurveyLauncherApp:
             return self._activate_context(confirm_warning=True)
         return self.context
 
-    def launch_selected_tool(self) -> None:
-        tool = self.selected_tool()
-        if tool is None:
-            messagebox.showerror("Survey Launcher", "Select a workflow first.")
-            return
+    def open_tool(self, tool: ToolSpec) -> None:
         context = self._require_context()
         if context is None:
             return
@@ -486,7 +547,7 @@ class SurveyLauncherApp:
             return
         self.settings = remember_project(context, settings_path=self.settings_path)
         self._refresh_recent_projects()
-        self._refresh_tools()
+        self._refresh_steps()
         self.status_var.set(f"Opened {tool.label}")
         self.running_tools.append((tool.label, process))
         self._watch_tools()
@@ -569,7 +630,7 @@ class SurveyLauncherApp:
 
         self.settings = remember_project(context, settings_path=self.settings_path)
         self._refresh_recent_projects()
-        self._refresh_tools()
+        self._refresh_steps()
         self.status_var.set(f"Project Startup: {result.check.status_label}")
         messagebox.showinfo(
             "Project Startup",
@@ -602,7 +663,7 @@ class SurveyLauncherApp:
         )
         self.log(f"Preliminary QC: {summary}. Report: {report_path}")
         self.status_var.set(f"Preliminary QC: {summary}")
-        self._refresh_tools()
+        self._refresh_steps()
         try:
             open_path(report_path)
         except Exception:
@@ -635,7 +696,7 @@ class SurveyLauncherApp:
         code, output = job.result if job.error is None else (1, str(job.error))
         record_tool_launch(context, tool, run.output_dir)
         self.settings = remember_project(context, settings_path=self.settings_path)
-        self._refresh_tools()
+        self._refresh_steps()
         if code == 0:
             self.status_var.set("Table Gen finished")
             self.log(f"Table Gen finished: {run.tables.name}. Other outputs in {run.raw.parent.name}.")
@@ -691,19 +752,30 @@ class SurveyLauncherApp:
         except Exception as exc:
             messagebox.showerror("Survey Launcher", str(exc))
 
-    def open_tool_folder(self) -> None:
-        tool = self.selected_tool()
-        if tool is None:
-            messagebox.showerror("Survey Launcher", "Select a workflow first.")
+    def open_step_folder(self) -> None:
+        """The selected step's folder: its tool's working folder, Data for the Data
+        step, or the folder of a check-only step's file."""
+        step = self.selected_step()
+        if step is None:
+            messagebox.showerror("Survey Launcher", "Select a step first.")
             return
         context = self._require_context()
         if context is None:
             return
+        tool = self._step_tool(step)
+        item = self.status_items.get(step.key)
         try:
-            work_dir = context.ensure_work_dir(tool)
-            open_path(work_dir)
-            self._refresh_tools()
-            self.log(f"Opened folder: {work_dir}")
+            if tool is not None:
+                folder = context.ensure_work_dir(tool)
+            elif step.key == "data":
+                folder = ensure_relative_directory(context.project_root, ("Data",))
+            elif item is not None and item.path is not None:
+                folder = item.path if item.path.is_dir() else item.path.parent
+            else:
+                folder = context.project_root
+            open_path(folder)
+            self._refresh_steps()
+            self.log(f"Opened folder: {folder}")
         except Exception as exc:
             messagebox.showerror("Survey Launcher", str(exc))
 

@@ -124,6 +124,8 @@ class ToolSpec:
     # Older folders still used when they already hold one of the app's files
     # (folder parts, file pattern), checked before a new work folder is made.
     work_dirs_holding: tuple[tuple[tuple[str, ...], str], ...] = ()
+    # Arguments always passed to the app (the dashboard opens on its Question Browser tab).
+    extra_args: tuple[str, ...] = ()
 
     @property
     def folder_label(self) -> str:
@@ -249,20 +251,16 @@ TOOLS: tuple[ToolSpec, ...] = (
         ),
     ),
     ToolSpec(
+        # The repository dashboard, opened on its Question Browser tab (searching
+        # earlier jobs' questions). The browser workbench (run_survey_browser.bat)
+        # is not listed: the launcher's own steps cover its tools.
         key="dashboard",
-        label="Repository & Question Browser",
+        label="Question Browser",
         create_work_dir=None,
         existing_work_dirs=(),
         entry_candidates=(("survey_platform_gui.py",),),
         create_on_launch=False,
-    ),
-    ToolSpec(
-        key="browser_workbench",
-        label="Browser Workbench",
-        create_work_dir=None,
-        existing_work_dirs=(),
-        entry_candidates=(("run_survey_browser.bat",),),
-        create_on_launch=False,
+        extra_args=("--tab", "Question Browser"),
     ),
 )
 
@@ -1074,6 +1072,7 @@ def build_tool_command(
         command = ["cmd", "/c", str(entry)]
     else:
         command = [str(entry)]
+    command.extend(tool.extra_args)
 
     if tool.accepts_launch_context:
         command.extend(

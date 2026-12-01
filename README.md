@@ -127,14 +127,15 @@ Start daily work from the Survey Launcher:
 .\run_survey_ops_lite.bat
 ```
 
-Pick the survey ID and project folder once; every workflow (Table Gen, Sheet
-Merge, Open-End Coder, Quota Checker, Trend Tables, Auto
-Results, Preliminary QC, TOMAS, the repository dashboard, and the browser
-workbench) opens from its list with that project's context. See
+Pick the survey ID and project folder once; every job step (Project Startup,
+Table Gen, Data, Quota Checker, Sheet Merge, Open-End Coder, Preliminary QC,
+Weighting, Trend Tables, Auto Results) runs from one list, by phase, with that
+project's context, and More tools opens the Question Browser (and TOMAS when on). See
 `docs\SURVEY_LAUNCHER.md`. The sections below describe the other front ends,
 which the launcher also opens.
 
-For the local browser version of the essential production tools, run:
+For the local browser version of the essential production tools (not in the
+launcher), run:
 
 ```powershell
 .\run_survey_browser.bat

@@ -1279,12 +1279,42 @@ class SurveyLauncherTests(unittest.TestCase):
         keys = [tool.key for tool in core.TOOLS]
         for key in (
             "project_startup", "wincross", "table_merger", "open_end_coder", "quota_checker",
-            "weighting", "trend_table_updater", "auto_results", "prelim_qc", "dashboard", "browser_workbench",
+            "weighting", "trend_table_updater", "auto_results", "prelim_qc", "dashboard",
         ):
             self.assertIn(key, keys)
+        self.assertNotIn("browser_workbench", keys)  # the launcher's own steps cover its tools
         self.assertEqual(core.resolve_tool_entry(core.TOOL_BY_KEY["weighting"]).name, "weighting_gui.py")
         self.assertEqual(core.resolve_tool_entry(core.TOOL_BY_KEY["dashboard"]).name, "survey_platform_gui.py")
-        self.assertEqual(core.resolve_tool_entry(core.TOOL_BY_KEY["browser_workbench"]).name, "run_survey_browser.bat")
+
+    def test_one_step_list_covers_every_tool_and_status_line(self) -> None:
+        import project_status
+        from survey_ops_lite import JOB_PHASES, MORE_TOOLS
+
+        steps = [step for _phase, phase_steps in JOB_PHASES for step in phase_steps]
+        step_keys = [step.key for step in steps]
+        self.assertEqual(len(step_keys), len(set(step_keys)))
+        self.assertEqual([phase for phase, _steps in JOB_PHASES], ["Setup", "Fielding", "Delivery"])
+        # Every tool is a job step or under More tools, once.
+        listed = [step.tool_key for step in steps if step.tool_key] + list(MORE_TOOLS)
+        self.assertCountEqual(listed, [tool.key for tool in core.TOOLS])
+        # Every status line is a step's row, and a step with a status runs the tool its line names.
+        root = self._case_dir() / "NPA9987 Project"
+        root.mkdir(parents=True)
+        items = project_status.project_status(core.ProjectContext.from_values("9987", root))
+        by_key = {step.key: step for step in steps}
+        for item in items:
+            self.assertIn(item.key, by_key)
+            if item.tool_key:
+                self.assertEqual(by_key[item.key].tool_key, item.tool_key)
+
+    def test_question_browser_opens_the_dashboard_on_its_tab(self) -> None:
+        root = self._case_dir() / "NPA9986 Project"
+        root.mkdir(parents=True)
+        context = core.ProjectContext.from_values("9986", root)
+        tool = core.TOOL_BY_KEY["dashboard"]
+        command = core.build_tool_command(context, tool, context.project_root, python_executable="python")
+        self.assertEqual(tool.label, "Question Browser")
+        self.assertEqual(command[-2:], ["--tab", "Question Browser"])
 
     def test_prelim_qc_writes_report_under_job_qc(self) -> None:
         root = self._case_dir() / "NPA9996 Track"

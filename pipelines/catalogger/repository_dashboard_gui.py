@@ -8029,11 +8029,18 @@ class RepositoryDashboardGUI:
         )
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Survey Platform repository dashboard")
+    parser.add_argument("--tab", default="", help='Open on this tab, e.g. "Question Browser" (the launcher does)')
+    args, _unknown = parser.parse_known_args(argv)
     _configure_tcl_env()
     root = tk.Tk()
     app = RepositoryDashboardGUI(root)
     app.load_index()
+    if args.tab:
+        app._select_top_tab(args.tab)
     root.mainloop()
 
 

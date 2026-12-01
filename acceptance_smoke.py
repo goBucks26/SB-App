@@ -248,7 +248,6 @@ def _launcher_contract(context: launcher.ProjectContext, run_dir: Path) -> StepO
         "auto_results": context.project_root / "Data" / "Partial" / "Results",
         "tomas": context.project_root / "Qst" / "Spanish Ver",
         "dashboard": context.project_root,
-        "browser_workbench": context.project_root,
     }
     for tool in launcher.TOOLS:
         if tool.internal_action:
@@ -549,7 +548,7 @@ def _gui_smoke(context: launcher.ProjectContext, wait_seconds: float) -> StepOut
     started: list[str] = []
     left_open: list[str] = []
     for tool in launcher.active_tools(BASE_DIR):
-        # Only packaged specialist apps; source-run tools (dashboard, browser workbench) are skipped,
+        # Only packaged specialist apps; source-run tools (the Question Browser dashboard) are skipped,
         # as are optional tools that are turned off (TOMAS by default).
         if tool.internal_action or not any(parts[-1].casefold().endswith(".exe") for parts in tool.entry_candidates):
             continue

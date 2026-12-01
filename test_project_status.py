@@ -95,7 +95,8 @@ class ProjectStatusTests(unittest.TestCase):
         self.assertEqual(status["merge"].state, ps.DONE)
         self.assertEqual(status["open_ends"].state, ps.TODO)
         self.assertIn("wave 2: 1/2 responses coded", status["open_ends"].summary)
-        self.assertIn("Up to Day 3", status["partials"].summary)
+        self.assertIn("Day 3; NPA9993.csv", status["data"].summary)  # Day partials are part of the Data step
+        self.assertNotIn("partials", status)
         self.assertEqual(status["deliverables"].state, ps.TODO)
         self.assertIn("missing Cover", status["deliverables"].summary)
         self.assertEqual(status["qc"].state, ps.TODO)
