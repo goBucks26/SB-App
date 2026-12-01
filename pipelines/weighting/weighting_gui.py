@@ -25,6 +25,7 @@ from weighting_core import (
     effective_blocks,
     existing_column,
     filter_mask,
+    find_weighting_inputs,
     load_config,
     normalize_code,
     read_data,
@@ -201,6 +202,7 @@ class WeightingApp:
 
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._close)
+        self.root.after(200, self._autodetect_inputs)
 
     # ------------------------------------------------------------------ layout
 
@@ -379,6 +381,28 @@ class WeightingApp:
         if not path:
             return
         launch_paths.remember_dir(APP, "data", path)
+        self._load_data(path)
+
+    def _autodetect_inputs(self) -> None:
+        """Opened from the launcher: load the job's trended data (its saved setup, with its
+        workbook, comes back as with Browse) and, when it has no setup, the weighting
+        workbook from the job's live Data folder. Empty fields only."""
+        project = os.environ.get("SURVEY_PLATFORM_PROJECT_ROOT", "").strip()
+        work = os.environ.get("SURVEY_PLATFORM_WORK_DIR", "").strip()
+        data_dir = Path(project) / "Data" if project else (Path(work) if work else None)
+        data, workbook = find_weighting_inputs(data_dir, os.environ.get("SURVEY_PLATFORM_SURVEY_ID", ""))
+        if data is not None and not self.data_var.get().strip():
+            self._load_data(str(data))
+        if workbook is not None and not self.targets_var.get().strip():
+            saved = self._saved_config()
+            if self._open_workbook(str(workbook)):
+                self._apply_saved_or_draft(saved)
+        if self.data_var.get() and self.targets_var.get():
+            self.summary_var.set(f"{self.summary_var.get()} Found {Path(self.data_var.get()).name} and "
+                                 f"{Path(self.targets_var.get()).name} in Data.".strip())
+
+    def _load_data(self, path: str) -> None:
+        """Read a data file and bring back its saved setup (reopening that setup's workbook)."""
         self._autosave()  # keep the setup of the file being switched away from
         self.data_var.set(path)
         try:

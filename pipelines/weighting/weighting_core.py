@@ -1027,6 +1027,30 @@ def _cell_results(dims: list[Dimension], w: np.ndarray) -> list[CellResult]:
 # --------------------------------------------------------------------------- io
 
 
+def find_weighting_inputs(data_dir: str | Path | None, survey_id: str = "") -> tuple[Path | None, Path | None]:
+    """(trended data, weighting workbook) in a job's Data folder, for filling the window.
+
+    Data: the job number's merged NPA####ts.csv (also for a test copy NPA3887PT), else
+    the newest other NPA####ts*.csv that is not a weighted output (...SB, ..._weighted);
+    never the plain day file. Workbook: the newest .xlsx with "weight" in its name."""
+    if not data_dir:
+        return None, None
+    folder = Path(data_dir)
+    if not folder.is_dir():
+        return None, None
+    files = [p for p in folder.iterdir() if p.is_file() and not p.name.startswith("~$")]
+    number = next(iter(re.findall(r"\d{4,}", survey_id)), "")
+    trended = [p for p in files if p.suffix.lower() == ".csv"
+               and p.stem.lower().startswith(f"npa{number}ts" if number else "npa")
+               and "ts" in p.stem.lower()]
+    exact = next((p for p in trended if p.stem.lower() == f"npa{number}ts"), None) if number else None
+    unweighted = [p for p in trended if not p.stem.lower().endswith("sb") and "weighted" not in p.stem.lower()]
+    data = exact or (max(unweighted, key=lambda p: p.stat().st_mtime) if unweighted else None)
+    workbooks = [p for p in files if p.suffix.lower() in (".xlsx", ".xlsm") and "weight" in p.stem.lower()]
+    workbook = max(workbooks, key=lambda p: p.stat().st_mtime) if workbooks else None
+    return data, workbook
+
+
 def read_data(path: str | Path) -> pd.DataFrame:
     path = Path(path)
     suffix = path.suffix.lower()
