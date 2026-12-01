@@ -10,6 +10,7 @@ from sample_quota_checker_core import (
     COLUMN_ROLES,
     CheckResult,
     QuotaSpec,
+    find_launch_inputs,
     load_quota_spec,
     quota_spec_from_dict,
     quota_spec_to_dict,
@@ -80,8 +81,25 @@ class QuotaCheckerApp:
         self.last_output = ""
 
         self._build_ui()
+        self.root.after(200, self._autodetect_inputs)
 
-    def _build_ui(self) -> None:
+    def _autodetect_inputs(self) -> None:
+        """Opened from the launcher: fill the quota workbook and this wave's data (not the
+        trended file) from the job's Data folder, then load both. Empty fields only."""
+        project = os.environ.get("SURVEY_PLATFORM_PROJECT_ROOT", "").strip()
+        data_dir = Path(project) / "Data" if project else self.launch_work_dir
+        quota, sample = find_launch_inputs(data_dir, os.environ.get("SURVEY_PLATFORM_SURVEY_ID", ""))
+        found = []
+        if quota is not None and not self.quota_var.get().strip():
+            self.quota_var.set(str(quota))
+            self.load_quota_definition(show_errors=False)
+            found.append(quota.name)
+        if sample is not None and not self.sample_var.get().strip():
+            self.sample_var.set(str(sample))
+            self.refresh_columns(show_errors=False)
+            found.append(sample.name)
+        if found:
+            self.summary_var.set(f"Found {' and '.join(found)} in Data. Check them, then Run Check.")
         brand.apply_theme(self.root)
         brand.set_app_icon(self.root, "quota_checker")
         brand.add_header(self.root, 'Sample Quota Checker', 'Check pulled sample against the quotas and minimums')

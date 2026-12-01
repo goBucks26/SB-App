@@ -344,12 +344,49 @@ def quota_spec_from_dict(data: object) -> QuotaSpec:
     )
 
 
+def find_launch_inputs(data_dir: Path | str | None, survey_id: str = "") -> tuple[Optional[Path], Optional[Path]]:
+    """(quota workbook, base data) in a job's Data folder, for filling the window:
+    the newest .xlsx with "quota" in its name; this wave's own data, never the trended
+    file: NPA####.csv for the survey ID (NPA3887PT.csv), else by the job number
+    (NPA3887.csv), else the newest NPA#### CSV that is not an NPA####ts... file."""
+    if not data_dir:
+        return None, None
+    folder = Path(data_dir)
+    if not folder.is_dir():
+        return None, None
+    files = [p for p in folder.iterdir() if p.is_file() and not p.name.startswith("~$")]
+    quotas = [p for p in files if p.suffix.casefold() in {".xlsx", ".xlsm"} and "quota" in p.stem.casefold()]
+    quota = max(quotas, key=lambda p: p.stat().st_mtime) if quotas else None
+    survey = norm_text(survey_id)
+    number = next(iter(re.findall(r"\d{4,}", survey)), "")
+    csvs = {p.stem.casefold(): p for p in files if p.suffix.casefold() == ".csv"}
+    sample = csvs.get(survey.casefold()) if survey else None
+    if sample is None and number:
+        sample = csvs.get(f"npa{number}")
+    if sample is None and number:
+        plain = [p for stem, p in csvs.items()
+                 if stem.startswith(f"npa{number}") and not stem.startswith(f"npa{number}ts")]
+        sample = max(plain, key=lambda p: p.stat().st_mtime) if plain else None
+    return quota, sample
+
+
+SAMPLE_ENCODINGS = ("utf-8-sig", "cp1252", "latin-1")
+
+
 def read_sample(path: Path | str) -> pd.DataFrame:
+    """A sample or data file. CSVs are read as UTF-8, else Windows (cp1252), else
+    Latin-1 (which reads any byte): survey exports mix encodings, and a verbatim's
+    curly quote or accent is often Windows-encoded."""
     sample_path = Path(path)
     suffix = sample_path.suffix.casefold()
     if suffix in {".xlsx", ".xlsm"}:
         return pd.read_excel(sample_path)
-    return pd.read_csv(sample_path, encoding="utf-8-sig", low_memory=False)
+    for encoding in SAMPLE_ENCODINGS:
+        try:
+            return pd.read_csv(sample_path, encoding=encoding, low_memory=False)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(f"Could not read {sample_path.name} in any known encoding.")
 
 
 def normalized_columns(df: pd.DataFrame) -> dict[str, str]:

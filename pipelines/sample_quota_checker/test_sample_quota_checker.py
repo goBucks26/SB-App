@@ -100,6 +100,42 @@ class SampleQuotaCheckerTests(unittest.TestCase):
         self.assertEqual(black.status, "OK")
         self.assertIn("50% now; 2 of 4 for the final", black.delta)
 
+    def test_launch_finds_the_quota_workbook_and_this_waves_data(self) -> None:
+        import os
+        import shutil
+        import time
+
+        from sample_quota_checker_core import find_launch_inputs
+
+        data = THIS_DIR / ".tmp_tests" / "launch_inputs" / "Data"
+        shutil.rmtree(data.parent, ignore_errors=True)
+        data.mkdir(parents=True)
+        self.addCleanup(lambda: shutil.rmtree(data.parent, ignore_errors=True))
+        for name in ("NPA9999 Quotas Mins.xlsx", "~$NPA9999 Quotas Mins.xlsx", "NPA9999 Working Codelist.xlsx",
+                     "NPA9999PT.csv", "NPA9999ts.csv", "NPA9999tsSB.csv"):
+            (data / name).write_text("x", encoding="utf-8")
+        now = time.time()
+        os.utime(data / "NPA9999PT.csv", (now - 100, now - 100))  # the trended files are newer
+        quota, sample = find_launch_inputs(data, "NPA9999PT")
+        self.assertEqual((quota.name, sample.name), ("NPA9999 Quotas Mins.xlsx", "NPA9999PT.csv"))
+        (data / "NPA9999.csv").write_text("x", encoding="utf-8")
+        self.assertEqual(find_launch_inputs(data, "NPA9999")[1].name, "NPA9999.csv")
+        (data / "NPA9999.csv").unlink()
+        self.assertEqual(find_launch_inputs(data, "NPA9999")[1].name, "NPA9999PT.csv")  # by the job number, not ts
+        self.assertEqual(find_launch_inputs(None, "NPA9999"), (None, None))
+
+    def test_sample_with_windows_encoded_text_is_read(self) -> None:
+        from sample_quota_checker_core import read_sample
+
+        tmp_dir = THIS_DIR / ".tmp_tests"
+        tmp_dir.mkdir(exist_ok=True)
+        sample = tmp_dir / "windows_sample.csv"
+        # Not valid UTF-8: a Windows-encoded curly apostrophe and accent in a verbatim.
+        sample.write_bytes("regioncode,q14\n1,She’s caf\xe9 owner\n2,fine\n".encode("cp1252"))
+        frame = read_sample(sample)
+        self.assertEqual(list(frame["regioncode"]), [1, 2])
+        self.assertEqual(frame["q14"][0], "She’s caf\xe9 owner")
+
     def test_npa3887_style_workbook_without_splits_reads_every_block(self) -> None:
         tmp_dir = THIS_DIR / ".tmp_tests"
         tmp_dir.mkdir(exist_ok=True)
