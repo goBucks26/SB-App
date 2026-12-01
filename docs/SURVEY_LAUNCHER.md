@@ -62,7 +62,7 @@ project as usual.
 
 ## Build Job
 
-**Build Job** (the WinCross job step, after the trend merge) makes this wave's
+**Build Job** (the Table Gen & WinCross job step, once the trend merge has run) makes this wave's
 WinCross job from the prior wave's:
 
 1. Put the prior wave's job in this job's `Job` folder under its own name
@@ -115,7 +115,8 @@ WEIGHT = 3887_WEIGHT`) and the new banner column.
 
 ## Trend tables
 
-**Update Trends** (the Trend tables step) adds this wave to the job's trend
+**Update Trends** (the Table Gen & WinCross job step, when the job's trend tables
+are behind the merged data; Build Job does it too) adds this wave to the job's trend
 tables, in `Job\NPA####.job` itself:
 
 - Only tables in the job's `[TABLES]` section whose title (the line after the
@@ -172,16 +173,31 @@ The launcher's one list holds the job's steps under three phase headings:
 
 | Phase | Steps |
 |---|---|
-| Setup | Project Startup, Table Gen |
-| Fielding | Data, Quota check, Merge (trend), WinCross job, Open ends, Preliminary QC |
-| Delivery | Weighting, Trend tables, Auto Results, Final deliverables |
+| Setup | Project Startup, Table Gen & WinCross job |
+| Fielding | Data, Quota check, Merge (trend), Open ends, Preliminary QC |
+| Delivery | Weighting, Auto Results, Final deliverables |
+
+**Table Gen & WinCross job** is one step: the tables and the job are two halves
+of one output. Its button runs whichever half is next:
+
+| When | Button |
+|---|---|
+| the tables are missing, or the questionnaire changed after them | Run Table Gen |
+| a prior wave's job is waiting in Job and the trend merge has run | Build Job |
+| the job's trend tables are behind the merged data | Update Trends |
+| all done | Run Table Gen (again) |
+
+When Table Gen finishes and the job is ready to build, its popup offers
+**Build Job** first. Build Job needs the trend merge, which only happens once
+this wave's data is in, so until then a waiting prior job shows as `-` (not To
+do): "Next:" stays on fielding instead of pointing back at Setup.
 
 Tools that are not job steps are under **More tools**: the Question Browser,
 and TOMAS while it is turned on. The browser workbench
 (`run_survey_browser.bat`) still runs on its own but is not in the launcher.
 
-Select a step, then use the main button (Run Startup, Run Table Gen, Add Data,
-Open Tool, Run QC, or Open for a check-only step) or double-click the row.
+Select a step, then use the main button (Run Startup, Run Table Gen / Build Job /
+Update Trends, Add Data, Open Tool, Run QC, or Open for a check-only step) or double-click the row.
 **Open Folder** opens the step's working folder.
 
 Each step's status is read from the project's files, so nothing is ticked by
@@ -194,13 +210,11 @@ row is in bold.
 | Step | Read from | Check when |
 |---|---|---|
 | Project Startup | Qst Final vs. `Job\Table Gen` copy (Project Startup's content comparison) | Qst holds a newer, different Final |
-| Table Gen | `Job\Table Gen\*TABLES.autogen.txt` | the questionnaire changed after the tables were generated |
-| WinCross job | `Job\NPA####.job`, and any other `.job` in Job (a prior wave's job waiting for Build Job) | To do while a prior job is waiting |
+| Table Gen & WinCross job | `Job\Table Gen\*TABLES.autogen.txt`; `Job\NPA####.job` and any other `.job` in Job (a prior wave's job waiting for Build Job); once there is a job, the newest TIMESERIES in the merged data vs. the newest wave its "Trend Table - " tables reach | the questionnaire changed after the tables were generated (To do: no tables; a prior job waiting after the trend merge; trend tables behind the data) |
 | Data | `Data\NPA####*.csv`, and the highest Day N in `Data\Partial\*Day N*.docx` (adding a data zip makes that day's partial) | |
 | Merge (trend) | `Data\Merge\merge_runs`, `Data\NPA####ts*.csv`, carry-over review file | current data delivered after the last merge |
 | Open ends | `*.oe_session.sqlite` under `Data` (read-only): latest-wave coded / total | |
 | Preliminary QC | newest `Job\QC\*\prelim_qc_issues.csv` | data or job changed after the QC, or critical issues |
-| Trend tables | the newest TIMESERIES in `Data\NPA####ts*.csv` vs. the newest wave the "Trend Table - " tables in `Job\NPA####.job` reach | To do while the data has a newer wave |
 | Final deliverables | `Results`, `Tab`, `Cover` DOCX in the project folder | |
 
 Running the **Data** step (Add Data) opens an "Add data files" window

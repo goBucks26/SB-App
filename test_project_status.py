@@ -72,6 +72,7 @@ class ProjectStatusTests(unittest.TestCase):
         _touch(self.root / "Qst" / final, self.now - 2000, "same")
         _touch(self.root / "Job" / "Table Gen" / final, self.now - 2000, "same")
         _touch(self.root / "Job" / "Table Gen" / "NPA9993 Track FinalTABLES.autogen.txt", self.now - 1900)
+        _touch(self.root / "Job" / "NPA9993.job", self.now - 1850, "[TABLES]\n")  # the other half of the step
         _touch(self.root / "Data" / "NPA9993.csv", self.now - 1800)
         _touch(self.root / "Data" / "NPA9993ts.csv", self.now - 1700)
         _touch(self.root / "Data" / "Partial" / "NPA9993 Day 1.docx", self.now - 1600)
@@ -92,6 +93,9 @@ class ProjectStatusTests(unittest.TestCase):
 
         self.assertEqual(status["questionnaire"].state, ps.DONE)
         self.assertEqual(status["table_gen"].state, ps.DONE)
+        self.assertIn("Tables: Tables generated", status["table_gen"].summary)
+        self.assertIn("Job: NPA9993.job saved", status["table_gen"].summary)
+        self.assertNotIn("wincross_job", status)  # one step with Table Gen
         self.assertEqual(status["merge"].state, ps.DONE)
         self.assertEqual(status["open_ends"].state, ps.TODO)
         self.assertIn("wave 2: 1/2 responses coded", status["open_ends"].summary)
