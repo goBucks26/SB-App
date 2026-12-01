@@ -222,7 +222,7 @@ Browse, then Add Files. Files are copied, never moved.
   is already there (same content) does not add another copy.
 - **Data zip** is copied to `Data` and unzipped there, flattening folders and
   skipping `__MACOSX` extras. Its one `.csv` becomes `NPA####.csv` and its one
-  `.xlsx` becomes `NPA#### Working Codelist.xlsx`; with several of either, none
+  `.xlsx` becomes `NPA#### Working Codelist - Dynata.xlsx`; with several of either, none
   are renamed and the log says so. A different file already in `Data` with the
   same name is only replaced after asking. The copied zip is then removed from
   `Data` (the original is untouched); a zip that cannot be read is left there.

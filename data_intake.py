@@ -3,7 +3,7 @@
 Two drop boxes. The field report is copied to <project>\\Reports as
 "NPA3887 Stelson PA-10 10.29.26.xlsx" (survey ID, client, district, today's
 date). The data zip is copied to <project>\\Data and unzipped there; its CSV
-becomes "NPA3887.csv" and its XLSX "NPA3887 Working Codelist.xlsx", and a blank
+becomes "NPA3887.csv" and its XLSX "NPA3887 Working Codelist - Dynata.xlsx", and a blank
 "Data\\Partial\\<questionnaire name> Day N.docx" is made for the day. Files are
 copied, never moved, and an existing different file is only replaced after
 asking. Files can be dragged in from Explorer (Windows' own WM_DROPFILES, so no
@@ -153,7 +153,7 @@ def unzip_data(
     archive: Path,
     replace: Callable[[Path], bool] = lambda _path: False,
 ) -> UnzipResult:
-    """Unzip into Data; the one CSV becomes NPA####.csv, the one XLSX NPA#### Working Codelist.xlsx.
+    """Unzip into Data; the one CSV becomes NPA####.csv, the one XLSX NPA#### Working Codelist - Dynata.xlsx.
 
     Folders inside the zip are flattened and Mac '__MACOSX' extras skipped.
     replace(path) decides whether an existing different file is overwritten.
@@ -170,7 +170,7 @@ def unzip_data(
         for info in members:
             by_suffix.setdefault(Path(info.filename).suffix.casefold(), []).append(info)
         new_names: dict[str, str] = {}
-        for suffix, name in ((".csv", f"{context.survey_id}.csv"), (".xlsx", f"{context.survey_id} Working Codelist.xlsx")):
+        for suffix, name in ((".csv", f"{context.survey_id}.csv"), (".xlsx", f"{context.survey_id} Working Codelist - Dynata.xlsx")):
             found = by_suffix.get(suffix, [])
             if len(found) == 1:
                 new_names[found[0].filename] = name

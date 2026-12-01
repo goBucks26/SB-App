@@ -331,7 +331,7 @@ class SurveyLauncherTests(unittest.TestCase):
         kept = data_intake.unzip_data(context, archive)  # existing different CSV is not replaced
         self.assertEqual((data / "NPA9912.csv").read_text(encoding="utf-8"), "older delivery")
         self.assertEqual(kept.kept, [data / "NPA9912.csv"])
-        self.assertEqual((data / "NPA9912 Working Codelist.xlsx").read_bytes(), b"xlsx bytes")
+        self.assertEqual((data / "NPA9912 Working Codelist - Dynata.xlsx").read_bytes(), b"xlsx bytes")
         self.assertTrue((data / "readme.txt").exists())
         self.assertFalse(any("MACOSX" in p.name or p.name.startswith("._") for p in data.iterdir()))
 
@@ -380,7 +380,7 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertFalse((root_dir / "Data" / "data.zip").exists())  # removed after unzipping
         self.assertTrue((downloads / "data.zip").exists())  # the original stays
         self.assertEqual((root_dir / "Data" / "NPA9911.csv").read_text(encoding="utf-8"), "x")
-        self.assertTrue((root_dir / "Data" / "NPA9911 Working Codelist.xlsx").exists())
+        self.assertTrue((root_dir / "Data" / "NPA9911 Working Codelist - Dynata.xlsx").exists())
         self.assertTrue(any("NPA9911.csv" in line for line in logged))
         self.assertTrue((root_dir / "Data" / "Partial" / "NPA9911 Stelson PA-10 Day 1.docx").exists())
         dialog.destroy()
