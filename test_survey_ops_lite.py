@@ -429,6 +429,31 @@ class SurveyLauncherTests(unittest.TestCase):
             cwd=str(merge), check=True, capture_output=True,
         )
 
+    def test_table_gen_json_is_copied_to_merge_for_the_trend_mapping(self) -> None:
+        import merge_autorun
+
+        root = self._case_dir() / "NPA9929 Track"
+        json_path = root / "Job" / "Table Gen" / "Extra Outputs" / "NPA9929 FinalJSON.json"
+        json_path.parent.mkdir(parents=True)
+        json_path.write_text('{"v": 1}', encoding="utf-8")
+        context = core.ProjectContext.from_values("NPA9929", root)
+        self.assertIsNone(merge_autorun.copy_table_gen_json(context, json_path))  # not a trend job: no Data\Merge
+
+        merge = root / "Data" / "Merge"
+        merge.mkdir(parents=True)
+        (merge / "merge_runs").mkdir()
+        (merge / "merge_runs" / "merge_1.json").write_text("{}", encoding="utf-8")  # after a merge too
+        self.assertIn("Copied NPA9929 FinalJSON.json", merge_autorun.copy_table_gen_json(context, json_path))
+        self.assertEqual((merge / json_path.name).read_text(encoding="utf-8"), '{"v": 1}')
+        self.assertIsNone(merge_autorun.copy_table_gen_json(context, json_path))  # the same: nothing to do
+
+        json_path.write_text('{"v": 2}', encoding="utf-8")  # tables regenerated
+        note = merge_autorun.copy_table_gen_json(context, json_path)
+        self.assertIn("older copy", note)
+        self.assertEqual((merge / json_path.name).read_text(encoding="utf-8"), '{"v": 2}')
+        self.assertEqual([p.read_text(encoding="utf-8") for p in (merge / "Backups").glob("*/NPA9929 FinalJSON.json")],
+                         ['{"v": 1}'])
+
     def test_this_waves_files_are_staged_in_merge_before_the_first_merge(self) -> None:
         sys.path.insert(0, str(APP_ROOT / "pipelines" / "table_merger"))
         import merge_autorun

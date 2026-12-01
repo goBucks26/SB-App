@@ -873,8 +873,9 @@ class SurveyLauncherApp:
         if any(label == tool.label for label, _process in self.running_tools):
             messagebox.showinfo("Table Gen", "Table Gen is already running for this job.")
             return
+        test_run = bool(self.test_run_var.get())
         try:
-            run = plan_table_gen(context, test_run=bool(self.test_run_var.get()))
+            run = plan_table_gen(context, test_run=test_run)
         except Exception as exc:
             messagebox.showerror("Table Gen", str(exc))
             return
@@ -883,31 +884,49 @@ class SurveyLauncherApp:
         job = BackgroundJob(lambda: run_table_gen(run, app_root=self.app_root))
         self.running_tools.append((tool.label, job))
         self._watch_tools()
-        self._await_table_gen(context, tool, run, job)
+        self._await_table_gen(context, tool, run, job, test_run)
 
-    def _await_table_gen(self, context: ProjectContext, tool: ToolSpec, run, job: BackgroundJob) -> None:
+    def _await_table_gen(self, context: ProjectContext, tool: ToolSpec, run, job: BackgroundJob,
+                         test_run: bool = False) -> None:
         if job.poll() is None:
-            self.root.after(self.TABLE_GEN_POLL_MS, lambda: self._await_table_gen(context, tool, run, job))
+            self.root.after(self.TABLE_GEN_POLL_MS, lambda: self._await_table_gen(context, tool, run, job, test_run))
             return
         code, output = job.result if job.error is None else (1, str(job.error))
         record_tool_launch(context, tool, run.output_dir)
         self.settings = remember_project(context, settings_path=self.settings_path)
-        self._refresh_steps()
         if code == 0:
+            json_note = None if test_run else self._copy_json_to_merge(context, run.json)
+            self._refresh_steps()
             self.status_var.set("Table Gen finished")
             self.log(f"Table Gen finished: {run.tables.name}. Other outputs in {run.raw.parent.name}.")
             self._result_dialog(
                 "Table Gen",
                 f"Tables generated:\n{run.tables.name}\n\nRAW, JSON, banners and cover are in "
-                f"{run.raw.parent.name}.\nFolder: {run.output_dir}",
+                f"{run.raw.parent.name}.\nFolder: {run.output_dir}"
+                + (f"\n\n{json_note}." if json_note else ""),
                 [("Open Folder", lambda: open_path(run.output_dir)), ("Open Tables", lambda: open_path(run.tables))],
             )
             return
+        self._refresh_steps()
         tail = "\n".join(output.strip().splitlines()[-12:]) or "No output."
         self.status_var.set("Table Gen failed")
         self.log(f"Table Gen failed. Log: {run.log}")
         buttons = [("Open Log", lambda: open_path(run.log))] if run.log.is_file() else []
         self._result_dialog("Table Gen failed", f"Table Gen did not finish:\n\n{tail}", buttons, error=True)
+
+    def _copy_json_to_merge(self, context: ProjectContext, json_path: Path) -> str | None:
+        """Put Table Gen's new questionnaire JSON in Data\\Merge for the Trend mapping
+        (a trend job only); the note, or None. A failure is logged, never raised."""
+        try:
+            from merge_autorun import copy_table_gen_json
+
+            note = copy_table_gen_json(context, json_path)
+        except Exception as exc:
+            self.log(f"Could not copy {json_path.name} to Data\\Merge: {exc}")
+            return None
+        if note:
+            self.log(note)
+        return note
 
     def _result_dialog(self, title: str, message: str, buttons, *, error: bool = False) -> tk.Toplevel:
         """A small popup: the message, a button per (label, action), and Close."""

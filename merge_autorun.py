@@ -166,6 +166,27 @@ def _same_bytes(a: Path, b: Path) -> bool:
     return filecmp.cmp(a, b, shallow=False)
 
 
+def copy_table_gen_json(context: ProjectContext, json_path: Path) -> str | None:
+    """After Table Gen, put this wave's questionnaire JSON in Data\\Merge for the
+    Trend mapping, whether or not a merge has run (regenerated tables keep it
+    current). Only for a trend job (Data\\Merge exists). A different copy already
+    there is backed up to Data\\Merge\\Backups first. Returns a note, or None when
+    nothing was copied."""
+    folder = merge_folder(context)
+    if folder is None or not json_path.is_file():
+        return None
+    target = folder / json_path.name
+    if target.exists():
+        if _same_bytes(json_path, target):
+            return None
+        backup = _backup(folder, [target])
+        shutil.copy2(json_path, target)
+        return (f"Updated {target.name} in Data\\Merge for the Trend mapping "
+                f"(the older copy is in {backup.relative_to(folder.parent.parent)})")
+    shutil.copy2(json_path, target)
+    return f"Copied {json_path.name} to Data\\Merge for the Trend mapping"
+
+
 def seed_first_merge(context: ProjectContext, new_data: Path | None = None) -> list[str]:
     """Before the first trend merge, put this wave's files in Data\\Merge.
 
