@@ -156,8 +156,10 @@ tables, in `Job\NPA####.job` itself:
 
 Apps opened from the launcher remember, per project and per app, the folder you
 last picked for each kind of file, and open their dialogs there next time
-(stored in `%LOCALAPPDATA%\SurveyPlatform\remembered_folders.json`). Each app
-has an **Open Output Folder** button for the folder its last output went to.
+(stored in `%LOCALAPPDATA%\SurveyPlatform\remembered_folders.json`). Most apps
+have an **Open Output Folder** button for the folder its last output went to;
+the Open-End Coder has **Export Codebook** in its place (its exports all go to
+the OEs folder).
 
 ## Drafting open-end code lists
 

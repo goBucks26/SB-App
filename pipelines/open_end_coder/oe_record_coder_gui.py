@@ -531,17 +531,13 @@ class RecordCoderApp:
         ttk.Entry(export, textvariable=self.export_var).grid(row=0, column=1, padx=6, pady=8, sticky="ew")
         ttk.Button(export, text="Browse", command=self.browse_export).grid(row=0, column=2, padx=4, pady=8)
         ttk.Button(export, text="Export", command=self.export_coded_csv, style="Accent.TButton").grid(row=0, column=3, padx=6, pady=8)
-        ttk.Button(export, text="Open Output Folder", command=self.open_output_folder).grid(row=0, column=4, padx=(0, 6), pady=8)
+        ttk.Button(export, text="Export Codebook", command=self.export_codebook).grid(row=0, column=4, padx=(0, 6), pady=8)
 
         ttk.Label(
             export,
             text="Export writes the coded CSV, the WinCross open-end table and the coding audit to the OEs folder.",
             foreground="#6b6b6b",
         ).grid(row=1, column=1, columnspan=4, padx=6, pady=(0, 6), sticky="w")
-
-        secondary = ttk.Frame(tab)
-        secondary.pack(fill=tk.X)
-        ttk.Button(secondary, text="Export Codebook", command=self.export_codebook).pack(side=tk.RIGHT)
 
     def _session_required(self) -> core.CodingSession:
         if self.session is None:
@@ -1884,11 +1880,6 @@ class RecordCoderApp:
         if picked:
             launch_paths.remember_dir(APP, "output", picked)
             self.export_var.set(picked)
-
-    def open_output_folder(self) -> None:
-        """Open the folder the coded CSV and other exports go to."""
-        if launch_paths.open_folder(self.export_var.get() or launch_paths.save_dir(APP)) is None:
-            messagebox.showinfo("Open Output Folder", "Import survey data first.")
 
     def export_coded_csv(self) -> None:
         """Export: the coded CSV, the WinCross open-end table and the coding audit, all
