@@ -879,7 +879,22 @@ class RecordCoderApp:
             self.root.clipboard_append(prepared.prompt)
             status_var.set("Copied.")
 
+        def finish_import() -> bool:
+            """Build and import what Claude coded but did not import; True when imported."""
+            try:
+                report = review.finish_review(prepared.folder)
+            except Exception as exc:
+                messagebox.showerror("Run with Claude", str(exc), parent=window)
+                return False
+            self.refresh_all()
+            first = next((line for line in report.splitlines() if line.startswith("Applied")), "")
+            status_var.set(f"Built and imported the review. {first}".strip())
+            return True
+
         def run() -> None:
+            import time
+
+            started = time.time()
             try:
                 process = review.run_claude(cli, prepared)
             except Exception as exc:
@@ -895,10 +910,27 @@ class RecordCoderApp:
                     return
                 run_button.config(state="normal")
                 self.refresh_all()
-                status_var.set("Finished. The session is refreshed." if code == 0 else
-                               f"Claude stopped with exit code {code}; see the log in the review folder.")
-                if code == 0:
-                    self.show_split_summary(prepared.folder, parent=window)
+                if code != 0:
+                    status_var.set(f"Claude stopped with exit code {code}; see the log in the review folder.")
+                    return
+                # Claude ending without an error is not proof the coding reached the session.
+                state = review.review_state(prepared.folder, since=started - 5)
+                if state == "imported":
+                    status_var.set("Finished. The session is refreshed.")
+                elif state == "coded":
+                    status_var.set("Claude coded every question but did not import it into this session.")
+                    if not messagebox.askyesno(
+                        "Run with Claude",
+                        "Claude coded every question but stopped before building and importing the review "
+                        "(see 'claude run.log' in the review folder).\n\nBuild and import it into this session now?",
+                        parent=window,
+                    ) or not finish_import():
+                        return
+                else:
+                    status_var.set("Claude finished without coding every question, so nothing was imported; "
+                                   "see 'claude run.log' in the review folder.")
+                    return
+                self.show_split_summary(prepared.folder, parent=window)
 
             window.after(3000, poll)
 

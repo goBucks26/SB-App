@@ -175,6 +175,37 @@ class GuiReviewTests(unittest.TestCase):
         self.assertEqual(command[:3], ["claude", "-p", prepared.prompt])
         self.assertIn("Bash(py -3:*)", command)
         self.assertIn(str(self.folder), command)
+        # The click is the go-ahead: the run is told to build and import without asking.
+        approval = command[command.index("--append-system-prompt") + 1]
+        self.assertIn("including the build check and the import", approval)
+
+    def test_a_run_that_coded_but_did_not_import_can_be_finished(self):
+        codelist = self.folder / "preliminary.csv"  # an analyst's preliminary list, 96 a theme
+        codelist.write_text("question_col,code,label,supercategory\nq6,1,Too old,\nq6,2,Gas prices,\nq6,3,Too old,\n"
+                            "q6,96,Stance on taxing tips,\n", encoding="utf-8")
+        with oe.CodingSession(self.session_path) as session:
+            session.load_codelist(codelist)
+        folder = self.folder / "review"
+        gui_review.prepare_review(self.session_path, folder=folder)
+        self.assertEqual(gui_review.review_state(folder), "incomplete")  # nothing coded yet
+        (folder / "q6 list.tsv").write_text("1\tToo old\t\n2\tGas prices\t\n3\tToo old\t\n96\tStance on taxing tips\t\n",
+                                            encoding="utf-8")
+        codes = ["1", "1", "1", "1", "1", "2", "2,96", "2", "2", "97", "99", "98"]
+        (folder / "q6 recode.tsv").write_text("".join(f"{k}\t{c}\n" for k, c in enumerate(codes, 1)), encoding="utf-8")
+        self.assertEqual(gui_review.review_state(folder), "coded")  # coded, never imported
+
+        report = gui_review.finish_review(folder)
+        self.assertIn("Applied", report)
+        self.assertEqual(gui_review.review_state(folder), "imported")
+        with oe.CodingSession(self.session_path) as session:
+            coded = {r.record_key: r.final_codes for r in session.list_responses(session.questions()[0].id)}
+        self.assertEqual(coded["7"], ("2", "96"))
+
+        # A build with problems imports nothing and says why (a label this review repeats).
+        (folder / "q6 list.tsv").write_text("1\tToo old\t\n2\tGas prices\t\n3\tToo old\t\n96\tStance on taxing tips\t\n"
+                                            "4\tGas prices\t\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "nothing was imported"):
+            gui_review.finish_review(folder)
 
     def _job_with_lead_in(self):
         """A job folder with a Table Gen questionnaire where q5 (approve/disapprove) leads into q6."""

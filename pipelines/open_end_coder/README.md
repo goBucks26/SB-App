@@ -251,8 +251,12 @@ a question's respondents is flagged for a split review automatically, once
 flag in the Codebook, it is not flagged again).
 It copies one `/oe-review "<folder>"` line to paste into Claude
 Code, or runs it with **Run with Claude** when the Claude Code command-line
-tool is installed; the skill imports the result into the session. **Import
-Review Workbook...** brings any finished review (also a browser review) in.
+tool is installed; the skill imports the result into the session. The run is
+told the click is the go-ahead to build and import without asking (nobody can
+answer a question in it). When it ends, the window checks the review folder:
+if Claude coded every question but did not import (no import report), it says
+so and offers to build and import it there and then. **Import a Finished
+Workbook...** brings any finished review (also a browser review) in.
 The review folders go in `OE review` beside the session.
 
 ### Bringing a review back in
