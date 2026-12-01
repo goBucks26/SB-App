@@ -312,6 +312,31 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(again, first_dest)
         self.assertEqual(data_intake.place_file(first, again), "identical")
 
+    def test_data_import_drops_quotes_commas_and_cell_line_breaks(self) -> None:
+        import data_intake
+
+        data = self._case_dir() / "NPA9915.csv"
+        rows = [
+            "survnum,q14,q15",
+            '1,"Good, honest ""straight"" talker",2',
+            '2,"Two\r\nlines",1',
+            '3,"garbled \x85 text, really",',
+            "4,fine,3",
+        ]
+        data.write_bytes("\r\n".join(rows).encode("utf-8") + b"\r\n")  # U+0085 survives only in UTF-8
+        self.assertEqual(data_intake.clean_data_csv(data), 3)
+        raw = data.read_bytes()
+        self.assertNotIn(b'"', raw)
+        self.assertEqual(raw.decode("utf-8").split("\r\n"), [
+            "survnum,q14,q15",
+            "1,Good honest straight talker,2",
+            "2,Two lines,1",
+            "3,garbled   text really,",
+            "4,fine,3",
+            "",
+        ])
+        self.assertEqual(data_intake.clean_data_csv(data), 0)  # nothing left to clean: not rewritten
+
     def test_clear_input_oe_codes_blanks_only_open_end_code_columns(self) -> None:
         import data_intake
 

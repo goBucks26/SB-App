@@ -26,7 +26,13 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from trend_table_updater_core import CARRIED_METHODS, _is_trend_table_chunk, split_table_chunks
+from trend_table_updater_core import (
+    CARRIED_METHODS,
+    _is_trend_table_chunk,
+    clean_line_breaks,
+    split_lines,
+    split_table_chunks,
+)
 
 SECTION_HEADER_RE = re.compile(r"^\[([A-Z0-9_ ]+)\][ \t]*\r?\n", re.MULTILINE)
 TABLE_ID_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<name>T[^\^\r\n]*)\^(?P<number>\d+)(?P<rest>[ \t]*)$")
@@ -245,7 +251,7 @@ class Table:
 
 
 def parse_table(chunk: str) -> Table | None:
-    lines = chunk.splitlines(keepends=True)
+    lines = split_lines(chunk, keepends=True)
     if not lines:
         return None
     match = TABLE_ID_RE.match(lines[0].rstrip("\r\n"))
@@ -282,7 +288,7 @@ def _tables_of(body: str) -> tuple[str, list[Table]]:
 
 def table_gen_tables(text: str) -> list[Table]:
     """Tables from Table Gen's TABLES.autogen.txt (``` fences and [TABLES] dropped)."""
-    text = "\n".join(line for line in text.splitlines() if line.strip() != "```") + "\n"
+    text = "\n".join(line for line in split_lines(text) if line.strip() != "```") + "\n"
     match = re.search(r"^\[TABLES\][ \t]*\r?\n", text, re.MULTILINE)
     body = text[match.end():] if match else text
     following = re.search(r"^\[[A-Z0-9_ ]+\][ \t]*$", body, re.MULTILINE)
@@ -292,7 +298,7 @@ def table_gen_tables(text: str) -> list[Table]:
 def glossary_defined(glossary: str) -> frozenset[str]:
     """Names the job's glossary makes (DECLARE, assign/compute targets), casefolded."""
     names: set[str] = set()
-    for line in glossary.splitlines():
+    for line in split_lines(glossary):
         stripped = line.strip()
         if stripped.upper().startswith("DECLARE"):
             for item in stripped[len("DECLARE"):].split(","):
@@ -372,6 +378,7 @@ def build_job(prior_text: str, table_gen_text: str, mapping: JobMapping,
     """``waves`` = (prior wave, this wave): glossary TIMESERIES lists ending at the
     prior wave are extended to this one (see extend_series_list), unless the line
     reads a column not asked this wave."""
+    prior_text, table_gen_text = clean_line_breaks(prior_text), clean_line_breaks(table_gen_text)
     newline = "\r\n" if "\r\n" in prior_text else "\n"
     renames = mapping.renames
     sections = split_sections(prior_text)
@@ -382,7 +389,7 @@ def build_job(prior_text: str, table_gen_text: str, mapping: JobMapping,
 
     def rename_lines(body: str, section: str) -> str:
         out = []
-        for line in body.splitlines(keepends=True):
+        for line in split_lines(body, keepends=True):
             content = line.rstrip("\r\n")
             ending = line[len(content):]
             if section == "BANNERS":

@@ -228,6 +228,12 @@ Browse, then Add Files. Files are copied, never moved.
   are renamed and the log says so. A different file already in `Data` with the
   same name is only replaced after asking. The copied zip is then removed from
   `Data` (the original is untouched); a zip that cannot be read is left there.
+- **Cleaned cells**: every day's new `NPA####.csv` has each `"` and `,` removed
+  from its cells, and line breaks inside a cell (including rare ones such as
+  `\x85` or Word's U+2028) turned into a space, so no cell needs quoting. This
+  happens right after unzipping, before the codes are cleared and the trend merge
+  reruns. The file keeps its encoding and line endings; the log says how many
+  cells changed.
 - **Clear input OE codes** (a checkbox under Test run in the launcher's Survey
   box, remembered between sessions): when on, the new `NPA####.csv` has its
   open-end code columns blanked right after unzipping, before the trend merge

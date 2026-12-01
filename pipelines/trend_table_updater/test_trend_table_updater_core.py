@@ -9,11 +9,13 @@ import uuid
 from trend_table_updater_core import (
     MergeMapping,
     WaveData,
+    clean_line_breaks,
     infer_prior_series,
     latest_wave_variables,
     older_trend_tables,
     read_glossary_text,
     read_wave_data,
+    split_lines,
     suggested_output_path,
     table_latest_series,
     tables_section,
@@ -582,6 +584,33 @@ class TrendTableUpdaterCoreTests(unittest.TestCase):
         self.assertIn(" Perry^TIMESERIES (13) AND Q8 (3-4)^9,NS\n  ^ ^HR,NS,DV\n NET CHANGE^ ^HR,NS,DV\n",
                       result.text)  # the last divider, before NET CHANGE, keeps its HR
         self.assertEqual(result.text.count("^ ^HR,NS,DV"), 2)  # that divider and NET CHANGE's own row
+
+    def test_rare_line_break_characters_do_not_split_lines(self) -> None:
+        text = "a\u2028b\nc\x85d\r\ne\x0bf\rg"
+        self.assertEqual(split_lines(text), ["a\u2028b", "c\x85d", "e\x0bf", "g"])
+        self.assertEqual("".join(split_lines(text, keepends=True)), text)
+        self.assertEqual(clean_line_breaks(text), "a b\nc d\r\nef\rg")
+
+        # A trend table whose title holds Word's soft line break still gets its wave, title on one line.
+        soft = ACTIVE_TABLE.replace("Trend Table - Example Approval", "Trend Table - Example\u2028Approval")
+        result = update_trend_tables(soft, prior_series=10, new_series=11, new_label="July 2026")
+        self.assertEqual(result.updated_tables, 1)
+        self.assertIn(" Trend Table - Example Approval\n", result.text)
+        self.assertIn(" Approve^CALC V10 - V6^NS", result.text)
+
+        path = self._tmpdir() / "job.txt"
+        path.write_bytes("[TABLES]\r\n Q1. Title\u2028more\r\n".encode("utf-8"))
+        self.assertEqual(read_glossary_text(path)[0], "[TABLES]\r\n Q1. Title more\r\n")
+
+    def test_wave_data_keeps_rows_whole_across_quoted_and_rare_line_breaks(self) -> None:
+        data = self._tmpdir() / "NPA9999ts.csv"
+        rows = ('Survnum,Timeseries,Q1,q14\r\n1,10,1,"Fine"\r\n2,11,2,"Two\r\nlines"\r\n'
+                '3,11,,"garbled \x85 text"\r\n4,11,1,ok\r\n')
+        data.write_bytes(rows.encode("latin-1"))
+        waves = read_wave_data(data)
+        self.assertEqual(waves.newest_series, 11)
+        self.assertEqual(sorted(waves.answered), [10, 11])  # no stray wave from a split row
+        self.assertTrue(waves.asked(11)({"Q1", "q14"}))
 
     def test_variables_of_the_latest_wave(self) -> None:
         self.assertEqual(latest_wave_variables(DESCRIBES_TABLE), {"3787_Q18A"})

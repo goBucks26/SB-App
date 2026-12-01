@@ -197,29 +197,80 @@ def unzip_data(
     return result
 
 
+@dataclass
+class CsvFile:
+    """A data CSV's rows, read the way a CSV reader should be (quoted line breaks
+    stay in their row), with the encoding and line endings to write it back in."""
+
+    path: Path
+    rows: list[list[str]]
+    encoding: str
+    newline: str
+
+    @classmethod
+    def read(cls, path: Path) -> "CsvFile":
+        import csv
+        import io
+
+        raw = path.read_bytes()
+        bom = raw.startswith(b"\xef\xbb\xbf")
+        for encoding in ("utf-8-sig" if bom else "utf-8", "cp1252", "latin-1"):
+            try:
+                text = raw.decode(encoding)
+                break
+            except UnicodeDecodeError:
+                continue
+        newline = "\r\n" if b"\r\n" in raw[:65536] else "\n"
+        return cls(path, list(csv.reader(io.StringIO(text, newline=""))), encoding, newline)
+
+    def write(self) -> None:
+        import csv
+        import io
+
+        out = io.StringIO()
+        csv.writer(out, lineterminator=self.newline).writerows(self.rows)
+        self.path.write_bytes(out.getvalue().encode(self.encoding))
+
+
+# In a cell: quotes and commas (they make WinCross and other readers quote or split
+# the cell), and line breaks, including the rare ones (\x85, U+2028, ...) that split
+# rows for readers going line by line. Breaks become a space, the rest is dropped.
+_CELL_BREAKS_RE = re.compile("\r\n|[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+
+
+def clean_cell(value: str) -> str:
+    return _CELL_BREAKS_RE.sub(" ", value).replace('"', "").replace(",", "")
+
+
+def clean_data_csv(path: Path) -> int:
+    """Drop every " and , from a data CSV's cells and turn line breaks inside a cell
+    into a space, so no cell needs quoting. Returns the cells changed; the file is
+    rewritten only when one was, in its own encoding and line endings."""
+    data = CsvFile.read(path)
+    changed = 0
+    for row in data.rows:
+        for index, value in enumerate(row):
+            cleaned = clean_cell(value)
+            if cleaned != value:
+                row[index] = cleaned
+                changed += 1
+    if changed:
+        data.write()
+    return changed
+
+
 def clear_open_end_codes(path: Path) -> tuple[list[str], int]:
     """Blank the open-end code columns in a data CSV: c##_1-3 beside an open end's
     q## text column (the Open-End Coder's own rule), so the job's coding starts
     from empty codes. The verbatims and every other column are left as they are.
     Returns (code columns, cells cleared); the file is rewritten only when a cell
     was cleared, in its own encoding and line endings."""
-    import csv
-    import io
-
     if str(Path(__file__).resolve().parent / "pipelines" / "open_end_coder") not in sys.path:
         sys.path.insert(0, str(Path(__file__).resolve().parent / "pipelines" / "open_end_coder"))
     from oe_record_coder_core import detect_open_end_questions
 
-    raw = path.read_bytes()
-    bom = raw.startswith(b"\xef\xbb\xbf")
-    for encoding in ("utf-8-sig" if bom else "utf-8", "cp1252", "latin-1"):
-        try:
-            text = raw.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    newline = "\r\n" if b"\r\n" in raw[:65536] else "\n"
-    rows = list(csv.reader(io.StringIO(text, newline="")))
+    data = CsvFile.read(path)
+    rows = data.rows
     if not rows:
         return [], 0
     header = rows[0]
@@ -232,9 +283,7 @@ def clear_open_end_codes(path: Path) -> tuple[list[str], int]:
                 row[index] = ""
                 cleared += 1
     if cleared:
-        out = io.StringIO()
-        csv.writer(out, lineterminator=newline).writerows(rows)
-        path.write_bytes(out.getvalue().encode(encoding))
+        data.write()
     return columns, cleared
 
 
@@ -602,6 +651,18 @@ class DataIntakeDialog(tk.Toplevel):
         if result.renamed:
             summary += ": " + ", ".join(path.name for _original, path in result.renamed)
         new_data = next((p for _o, p in result.renamed if p.name == f"{self.context.survey_id}.csv"), None)
+        if new_data is not None:
+            # Every day's data: no quotes, commas or line breaks inside cells (before the
+            # codes are cleared and the trend merge reruns, so both use the cleaned file).
+            try:
+                changed = clean_data_csv(new_data)
+            except Exception as exc:
+                self.log(f"Data zip: could not clean {new_data.name}: {exc}")
+                summary += f"\nQuotes and commas NOT removed: {exc}"
+            else:
+                self.log(f"Data zip: removed quotes, commas and line breaks from {changed} cell(s) in {new_data.name}")
+                if changed:
+                    summary += f"\nRemoved quotes, commas and line breaks from {changed} cell(s)"
         if new_data is not None and self.clear_oe_codes:
             # Before the trend merge reruns, so the merged data has empty codes too.
             try:

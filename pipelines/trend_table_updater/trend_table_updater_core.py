@@ -53,13 +53,35 @@ class TrendUpdateResult:
     new_label: str
 
 
+# Characters str.splitlines() treats as line breaks besides \r and \n. Job and Table Gen
+# text only uses \r\n / \n, so these come from garbled or pasted text (Word's soft line
+# break is U+2028) and would cut a table's line in two. The visible-gap ones become a
+# space; the control characters are dropped.
+ODD_BREAKS_RE = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
+
+
+def clean_line_breaks(text: str) -> str:
+    """Text without the rare line-break characters (see ODD_BREAKS_RE)."""
+    return ODD_BREAKS_RE.sub(lambda match: " " if match.group(0) in "\x85\u2028\u2029" else "", text)
+
+
+def split_lines(text: str, keepends: bool = False) -> list[str]:
+    """Lines split at \\r\\n, \\r or \\n only (str.splitlines() also splits at \\x85,
+    U+2028 and other rare characters)."""
+    lines = _LINE_RE.findall(text)
+    return lines if keepends else [line.rstrip("\r\n") for line in lines]
+
+
 def read_glossary_text(path: Path | str) -> tuple[str, str]:
+    """A job, glossary or Table Gen file's text and encoding, with rare line-break
+    characters cleaned out (clean_line_breaks)."""
     raw = Path(path).read_bytes()
     if raw.startswith(b"\xef\xbb\xbf"):
-        return raw.decode("utf-8-sig"), "utf-8-sig"
+        return clean_line_breaks(raw.decode("utf-8-sig")), "utf-8-sig"
     for encoding in ("utf-8", "cp1252"):
         try:
-            return raw.decode(encoding), encoding
+            return clean_line_breaks(raw.decode(encoding)), encoding
         except UnicodeDecodeError:
             continue
     raise ValueError(f"Could not decode glossary text: {path}")
@@ -93,7 +115,7 @@ def _is_trend_table_chunk(chunk: str) -> bool:
     the words elsewhere in a table never make it one."""
     if not TABLE_HEADER_RE.match(chunk):
         return False
-    return _title_line(chunk.splitlines()).casefold().startswith(TREND_TITLE_PREFIX)
+    return _title_line(split_lines(chunk)).casefold().startswith(TREND_TITLE_PREFIX)
 
 
 def _wave_rows(lines: list[str]) -> list[tuple[int, re.Match[str]]]:
@@ -110,7 +132,7 @@ def infer_prior_series(text: str, skip_bracketed_year_titles: bool = True) -> in
     for chunk in split_table_chunks(text):
         if not _is_trend_table_chunk(chunk):
             continue
-        lines = chunk.splitlines(keepends=True)
+        lines = split_lines(chunk, keepends=True)
         title = _table_title(lines)
         if skip_bracketed_year_titles and ARCHIVE_TITLE_RE.search(title):
             continue
@@ -198,7 +220,7 @@ def _plain_dividers_before(text: str, series: int) -> str:
     """The divider right above each header of wave ``series`` made plain: the row
     between the prior wave and the new one is a visible ' ^ ^NS,DV', while the
     table's last divider (before NET CHANGE, copied with the new wave) keeps its HR."""
-    lines = text.splitlines(keepends=True)
+    lines = split_lines(text, keepends=True)
     for index, line in enumerate(lines):
         content = line.rstrip("\r\n")
         match = WAVE_RE.match(content) or FILTERED_WAVE_RE.match(content)
@@ -221,7 +243,7 @@ def _append_filtered_waves(
     new_series: int,
     new_label: str,
 ) -> tuple[str, int]:
-    lines = table.splitlines(keepends=True)
+    lines = split_lines(table, keepends=True)
     candidates: list[tuple[int, re.Match[str]]] = []
     for index, line in enumerate(lines):
         match = FILTERED_WAVE_RE.match(line.rstrip("\r\n"))
@@ -305,7 +327,7 @@ def _add_wave(
     new_label: str,
     skip_bracketed_year_titles: bool,
 ) -> tuple[str, bool, str]:
-    lines = table.splitlines(keepends=True)
+    lines = split_lines(table, keepends=True)
     title = _table_title(lines)
     if skip_bracketed_year_titles and ARCHIVE_TITLE_RE.search(title):
         return table, False, f"Skipped archive: {title}"
@@ -482,6 +504,7 @@ def update_trend_tables(
     new_label: str,
     skip_bracketed_year_titles: bool = True,
 ) -> TrendUpdateResult:
+    text = clean_line_breaks(text)  # e.g. glossary text pasted into the window
     label = re.sub(r"\s+", " ", str(new_label)).strip().upper()
     if not label:
         raise ValueError("Enter a new wave label.")
@@ -566,13 +589,13 @@ def _wave_headers(lines: list[str]) -> list[tuple[int, int]]:
 
 
 def table_latest_series(chunk: str) -> int | None:
-    headers = _wave_headers(chunk.splitlines(keepends=True))
+    headers = _wave_headers(split_lines(chunk, keepends=True))
     return max(series for _index, series in headers) if headers else None
 
 
 def latest_wave_variables(chunk: str) -> set[str]:
     """Data variables the table's latest wave rows read (Q109, 3787_Q18A, ...), TIMESERIES aside."""
-    lines = chunk.splitlines(keepends=True)
+    lines = split_lines(chunk, keepends=True)
     headers = _wave_headers(lines)
     if not headers:
         return set()
@@ -610,7 +633,7 @@ def job_trend_series(text: str, skip_bracketed_year_titles: bool = True) -> int 
     for chunk in split_table_chunks(text[start:end]):
         if not _is_trend_table_chunk(chunk):
             continue
-        if skip_bracketed_year_titles and ARCHIVE_TITLE_RE.search(_table_title(chunk.splitlines())):
+        if skip_bracketed_year_titles and ARCHIVE_TITLE_RE.search(_table_title(split_lines(chunk))):
             continue
         series = table_latest_series(chunk)
         if series is not None:
@@ -654,7 +677,7 @@ def older_trend_tables(
     for chunk in split_table_chunks(text[start:end]):
         if not _is_trend_table_chunk(chunk):
             continue
-        title = _table_title(chunk.splitlines())
+        title = _table_title(split_lines(chunk))
         last = table_latest_series(chunk)
         if (skip_bracketed_year_titles and ARCHIVE_TITLE_RE.search(title)) or last is None or last >= prior:
             continue
@@ -683,6 +706,7 @@ def update_job_trend_tables(
     wave, only when its title is in ``add_older`` (the user's choice; see
     older_trend_tables). A table that already has the wave is left alone, so
     running again changes nothing."""
+    text = clean_line_breaks(text)
     label = re.sub(r"\s+", " ", str(new_label)).strip().upper()
     if not label:
         raise ValueError("Enter a label for the new wave.")
@@ -697,7 +721,7 @@ def update_job_trend_tables(
         if not _is_trend_table_chunk(chunk):
             output.append(chunk)
             continue
-        title = _table_title(chunk.splitlines())
+        title = _table_title(split_lines(chunk))
         last = table_latest_series(chunk)
         if skip_bracketed_year_titles and ARCHIVE_TITLE_RE.search(title):
             reason = "archive table"
@@ -761,7 +785,12 @@ def read_wave_data(path: Path | str) -> WaveData:
         # Survey exports mix encodings; only blank vs. answered matters here,
         # and Latin-1 decodes every byte.
         raw_text = raw.decode("latin-1")
-    reader = csv.reader(raw_text.splitlines())
+    # A CSV stream, not text split into lines: a quoted verbatim may hold a line break,
+    # and str.splitlines() also breaks at rare characters (\x85, U+2028) that garbled
+    # or pasted text carries, which cut a respondent's row in two.
+    import io
+
+    reader = csv.reader(io.StringIO(raw_text, newline=""))
     header = next(reader, None)
     if not header:
         raise ValueError(f"{Path(path).name} is empty.")
@@ -899,7 +928,7 @@ def with_glossary(text: str, evidence):
     over (2-4)), as the glossary may not be extended for the new wave yet. A
     variable the glossary does not compute goes to ``evidence``."""
     by_target: dict[str, list[tuple[str, set[int]]]] = {}
-    for line in _section_body(text, "GLOSSARY").splitlines():
+    for line in split_lines(_section_body(text, "GLOSSARY")):
         if line.lstrip().startswith("*"):
             continue
         target = GLOSSARY_TARGET_RE.search(line)

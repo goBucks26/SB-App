@@ -246,6 +246,12 @@ class JobFromPriorTests(unittest.TestCase):
         self.assertEqual(len(result.kept), 3)
         self.assertIn("Prior tables dropped (1)", result.report())
 
+    def test_a_soft_line_break_in_a_table_gen_title_stays_on_one_line(self) -> None:
+        soft = TABLE_GEN.replace("Q2. Likelihood to Vote", "Q2. Likelihood\u2028to Vote")
+        tables = section(build_job(PRIOR, soft, mapping()).text, "TABLES")
+        self.assertIn("TQ2^9002\r\n OV,OI,O%,BR\r\n Q2. Likelihood to Vote\r\n", tables)
+        self.assertNotIn("\u2028", tables)
+
     def test_mapping_reads_a_merge_record(self) -> None:
         folder = Path(__file__).resolve().parent / ".tmp_tests" / f"case_{uuid.uuid4().hex}"
         folder.mkdir(parents=True)
