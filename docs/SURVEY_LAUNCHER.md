@@ -8,6 +8,7 @@ Processing logic remains inside each specialist application or pipeline module.
 | Workflow | Runs as | Working folder |
 |---|---|---|
 | Project Startup | launcher action | project root |
+| WinCross Job | launcher action (**Build Job**): builds `Job\NPA####.job` from the prior wave's job, the trend merge's mapping and Table Gen's tables, then adds the new wave to the trend tables; see [Build Job](#build-job) | `Job` |
 | WinCross Table Generator | launcher action (**Run Table Gen**): runs Table Gen's pipeline in the background on the newest final questionnaire DOCX and its PDF in `Job\Table Gen` (Project Startup puts them there), then shows a popup with **Open Folder** / **Open Tables**. `TABLES.autogen.txt` goes in `Job\Table Gen`; RAW, JSON, BANNERS, COVER and `Table Gen log.txt` go in `Job\Table Gen\Extra Outputs`. The Table Gen window (`survey_pipeline_gui.py`) still works on its own for several surveys at once. | `Job\Table Gen` |
 | Table Merger | Sheet Merge app (writes the Combined Demographics carry-over after a timeseries merge) | `Data` |
 | Open-End Coder | OE app (drafts first code lists through **Prepare Claude Review**) | `Data\Partial\Open Ends` or `Data\Partial\OEs` (created on launch) |
@@ -59,6 +60,52 @@ touching its live folders. While it is on (it is remembered between sessions):
 TOMAS does not follow the switch yet. Project Startup always writes to the
 project as usual.
 
+## Build Job
+
+**Build Job** (the WinCross job step, after the trend merge) makes this wave's
+WinCross job from the prior wave's:
+
+1. Put the prior wave's job in this job's `Job` folder under its own name
+   (e.g. `NPA3880.job`). Without one there, the client's previous job's
+   `Job\*.job` is read (and left where it is).
+2. It needs the trend merge's record (`Data\Merge\merge_runs\merge_*.json`,
+   earlier waves' column -> this wave's) and Table Gen's
+   `Job\Table Gen\*TABLES.autogen.txt` (a test run's own first).
+3. `[VERSION]`, `[PREFERENCES]`, `[SIGFOOTER]`, `[SIDEBYSIDE]` and `[TITLE]`
+   are kept. `[GLOSSARY]` and `[BANNERS]` are kept line for line with every
+   variable the merge renamed swapped to this wave's name, all at once (Q7 ->
+   Q8 and Q8 -> Q9 never chain; codes inside parentheses are never touched).
+   Columns the merge only carried over are swapped too when it renamed them
+   (`Q19` -> `3880_Q19` when this wave has its own q19), so old-wave lines keep
+   reading them; a name the merged data does not have at all stays as it is and
+   is listed.
+4. `[TABLES]` follows Table Gen's question order. Each Table Gen table uses the
+   prior job's matching table (same variables after the mapping; else the same
+   table name, title question or first variable): its formatting, number and
+   rows, with variables and the title's question number swapped and Table Gen's
+   table name (`TQ3^9003 Q3. Right Direction` becomes `TQ4^9003 Q4. ...`). A
+   question new this wave is Table Gen's table, at its number or the next unused
+   one.
+5. A prior table that matches nothing is dropped when it reads an earlier-wave
+   question not mapped this wave; any other (trend tables, separators, derived
+   tables such as Available Voters) stays right after the table it followed in
+   the prior job, with its variables swapped.
+6. The merged data's newest wave is then added to the trend tables as in
+   [Trend tables](#trend-tables), labelled `PLACEHOLDER_DATE` (replace it with
+   the field dates in WinCross); the older-tables checklist comes up first.
+7. The job is written to `Job\NPA####.job` (an existing one is backed up to
+   `Job\Backups\NPA####(BuildBackup ...).job` after a confirm). The prior job
+   is moved to `Job\Backups\NPA3880(PriorJob ...).job`, and its companion
+   files (`.cht`, `.css`, `.run`, ...) are renamed to this job's name unless
+   that name is taken. A report of every table matched, new, kept and dropped
+   is saved beside them (`NPA####(Build report ...).txt`).
+
+In a test run the job and report go to `PlatformTest\Job` and the prior job
+stays where it is.
+
+Not done yet: this wave's glossary additions (e.g. `if timeseries(12) assign
+WEIGHT = ...`, `TIMESERIES (8-12)` ranges) and the new banner column.
+
 ## Trend tables
 
 **Update Trends** (the Trend tables step) adds this wave to the job's trend
@@ -77,12 +124,16 @@ tables, in `Job\NPA####.job` itself:
   in a checklist before anything is written; a ticked one gets the new wave
   after its own last wave. Each shows why it is ticked or not, from the trend
   merge's record (`Data\Merge\merge_runs\merge_*.json`, a test run's own merge
-  first): ticked when every variable its last wave reads was mapped from one of
-  this wave's questions (e.g. `Q3: mapped this wave from this wave's q4
-  (confirmed)`), unticked when the merge only carried the column over. A
-  variable the mapping does not list is checked in the merged data (answered
-  this wave or not); one in neither (e.g. defined in WinCross) is "can't tell"
-  and unticked. Untick or tick, then Update Trends; Cancel changes nothing.
+  first): ticked when every variable its last wave reads was one of this wave's
+  columns in the merge mapping (the merged data keeps this wave's names; e.g.
+  `Q3: mapped this wave (confirmed, earlier waves' 3869_q3)`), unticked when the
+  merge only carried the column over. A
+  variable the job's glossary computes (e.g. `PID` from Q104-Q106) counts when
+  every variable its most recent glossary lines read was mapped, following
+  glossary variables down to data columns (`PID: computed in the glossary from
+  Q104, Q105, Q106, all mapped this wave`). A variable the mapping does not list
+  is checked in the merged data (answered this wave or not); one in neither is
+  "can't tell" and unticked. Untick or tick, then Update Trends; Cancel changes nothing.
 - `[YYYY]` archive tables are skipped. A table that already has the wave is
   left alone, so running again changes nothing.
 - Before saving, the job is copied to `Job\Backups\NPA####(TrendBackup
@@ -114,8 +165,8 @@ The launcher's one list holds the job's steps under three phase headings:
 
 | Phase | Steps |
 |---|---|
-| Setup | Project Startup, Table Gen, WinCross job |
-| Fielding | Data, Quota check, Merge (trend), Open ends, Preliminary QC |
+| Setup | Project Startup, Table Gen |
+| Fielding | Data, Quota check, Merge (trend), WinCross job, Open ends, Preliminary QC |
 | Delivery | Weighting, Trend tables, Auto Results, Final deliverables |
 
 Tools that are not job steps are under **More tools**: the Question Browser,
@@ -137,7 +188,7 @@ row is in bold.
 |---|---|---|
 | Project Startup | Qst Final vs. `Job\Table Gen` copy (Project Startup's content comparison) | Qst holds a newer, different Final |
 | Table Gen | `Job\Table Gen\*TABLES.autogen.txt` | the questionnaire changed after the tables were generated |
-| WinCross job | `Job\NPA####.job` | |
+| WinCross job | `Job\NPA####.job`, and any other `.job` in Job (a prior wave's job waiting for Build Job) | To do while a prior job is waiting |
 | Data | `Data\NPA####*.csv`, and the highest Day N in `Data\Partial\*Day N*.docx` (adding a data zip makes that day's partial) | |
 | Merge (trend) | `Data\Merge\merge_runs`, `Data\NPA####ts*.csv`, carry-over review file | current data delivered after the last merge |
 | Open ends | `*.oe_session.sqlite` under `Data` (read-only): latest-wave coded / total | |

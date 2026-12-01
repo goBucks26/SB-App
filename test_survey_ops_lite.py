@@ -891,13 +891,13 @@ class SurveyLauncherTests(unittest.TestCase):
         record = context.project_root / "Data" / "Merge" / "merge_runs" / "merge_20261201T000000Z.json"
         record.parent.mkdir(parents=True)
         record.write_text(json.dumps({"column_mappings": [
-            {"primary_col": "q7", "secondary_col": "q2", "method": "manual", "manual_confirmed": True},
+            {"primary_col": "q2", "secondary_col": "q7", "method": "manual", "manual_confirmed": True},
         ]}), encoding="utf-8")
         run = core.plan_trend_tables(context)
         self.assertEqual(run.merge_record, record)
         [older] = core.trend_table_choices(run)
         self.assertTrue(older.suggested)
-        self.assertEqual(older.evidence, ("Q2: mapped this wave from this wave's q7 (confirmed)",))
+        self.assertEqual(older.evidence, ("Q2: mapped this wave (confirmed, earlier waves' q7)",))
 
         result, _backup = core.run_trend_tables(context, run, "NOV 3-5", add_older={older.title})
         self.assertEqual(len(result.updated), 2)
@@ -931,6 +931,76 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertFalse(again.changed)
         self.assertIsNone(second_backup)
         self.assertEqual(job.read_bytes(), updated)
+
+    def test_build_job_consumes_the_prior_job_and_adds_the_trend_wave(self) -> None:
+        import project_status
+
+        root = self._case_dir() / "NPA9983 Track"
+        job_dir = root / "Job"
+        (job_dir / "Table Gen").mkdir(parents=True)
+        prior = job_dir / "NPA3880.job"
+        prior.write_bytes((
+            "[VERSION]\r\n 25.0\r\n[GLOSSARY]\r\n IF Q7 (1-2) ASSIGN VOTESPLIT = (1)\r\n[TABLES]\r\n"
+            "TQ7^9011\r\n OV,OI\r\n Q7. Vote for Congress\r\n TOTAL ANSWERING^TN^1\r\n Stelson^Q7(1-2)^NS\r\n"
+            "TTREND^5073\r\n OV,OI2\r\n Trend Table - Vote\r\n TOTAL ANSWERING^TN^1\r\n"
+            " MAY 2024^TIMESERIES (1)^NS,DV\r\n Stelson^TIMESERIES (1) AND Q7 (1-2)^1,NS\r\n"
+            "[BANNERS]\r\n Q7(1-2)^W70\r\n"
+        ).encode("utf-8"))
+        (job_dir / "NPA3880.cht").write_text("chart", encoding="utf-8")
+        (job_dir / "Table Gen" / "NPA9983 FinalTABLES.autogen.txt").write_text(
+            "[TABLES]\nTQ8^9010\n OV,OI,BR\n Q8. Vote for Congress\n TOTAL ANSWERING^TN^1\n Stelson^Q8(1-2)^NS\n",
+            encoding="utf-8")
+        record = root / "Data" / "Merge" / "merge_runs" / "merge_20261201T000000Z.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"secondary_code": "3880", "column_mappings": [
+            {"primary_col": "q8", "secondary_col": "q7", "method": "manual", "manual_confirmed": True},
+        ]}), encoding="utf-8")
+        self._write_csv(root / "Data" / "NPA9983ts.csv", [["Survnum", "Timeseries", "Q8"], ["1", "1", "1"], ["2", "2", "3"]])
+        context = core.ProjectContext.from_values("9983", root)
+
+        status = {item.key: item for item in project_status.project_status(context)}
+        self.assertEqual(status["wincross_job"].state, project_status.TODO)
+        self.assertIn("NPA3880.job is in Job", status["wincross_job"].summary)
+
+        run = core.plan_build_job(context)
+        self.assertEqual((run.prior, run.consume, run.output), (prior, True, job_dir / "NPA9983.job"))
+        built = core.build_job_text(run)
+        self.assertEqual((built.new_series, built.older), (2, []))
+        outcome = core.finish_build_job(context, run, built)
+
+        job = (job_dir / "NPA9983.job").read_bytes()
+        self.assertIn(b" IF Q8 (1-2) ASSIGN VOTESPLIT = (1)\r\n", job)
+        self.assertIn(b"TQ8^9011\r\n OV,OI\r\n Q8. Vote for Congress\r\n", job)
+        self.assertIn(b" PLACEHOLDER_DATE^TIMESERIES (2)^NS,DV\r\n Stelson^TIMESERIES (2) AND Q8 (1-2)^", job)
+        self.assertIn(b" Q8(1-2)^W70", job)
+        self.assertFalse(prior.exists())
+        self.assertTrue(outcome.consumed.name.startswith("NPA3880(PriorJob "))
+        self.assertEqual(outcome.consumed.parent, job_dir / "Backups")
+        self.assertTrue((job_dir / "NPA9983.cht").is_file())
+        self.assertEqual(outcome.renamed, ("NPA3880.cht -> NPA9983.cht",))
+        self.assertIn("Tables from the prior job, adapted (1)", outcome.report.read_text(encoding="utf-8"))
+        status = {item.key: item for item in project_status.project_status(context)}
+        self.assertEqual(status["wincross_job"].state, project_status.DONE)
+        self.assertEqual(status["trend_table_updater"].state, project_status.DONE)
+
+    def test_test_run_build_job_writes_to_platform_test_and_keeps_the_prior_job(self) -> None:
+        root = self._case_dir() / "NPA9982 Track"
+        (root / "Job" / "Table Gen").mkdir(parents=True)
+        prior = root / "Job" / "NPA3880.job"
+        prior.write_text("[TABLES]\nTQ1^9001\n OV\n Q1. Party\n TOTAL^TN^1\n Dem^Q1(1)^NS\n", encoding="utf-8")
+        (root / "Job" / "Table Gen" / "XTABLES.autogen.txt").write_text(
+            "[TABLES]\nTQ1^9001\n OV\n Q1. Party\n TOTAL^TN^1\n Dem^Q1(1)^NS\n", encoding="utf-8")
+        record = root / "Data" / "Merge" / "merge_runs" / "merge_1.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"secondary_code": "3880", "column_mappings": []}), encoding="utf-8")
+        context = core.ProjectContext.from_values("9982", root)
+        run = core.plan_build_job(context, test_run=True)
+        self.assertEqual((run.consume, run.backup_dir), (False, None))
+        outcome = core.finish_build_job(context, run, core.build_job_text(run))
+        self.assertEqual(outcome.output, root / "PlatformTest" / "Job" / "NPA9982.job")
+        self.assertTrue(prior.is_file())
+        self.assertIsNone(outcome.trends)  # no merged data: no trend wave
+        self.assertFalse((root / "Job" / "Backups").exists())
 
     def test_test_run_trend_tables_write_to_platform_test_and_leave_the_job(self) -> None:
         context, job, _data = self._trend_job()

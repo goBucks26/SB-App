@@ -114,9 +114,17 @@ def wincross_job_status(context: ProjectContext) -> StatusItem:
     job_dir = resolve_relative_directory(context.project_root, ("Job",))
     wanted = f"{context.survey_id}.job".casefold()
     job = next((p for p in _glob(job_dir, "*") if p.name.casefold() == wanted), None)
+    others = [p for p in _glob(job_dir, "*.job") if p.stem.casefold() != context.survey_id.casefold()]
+    if others:  # the prior wave's job, put here for Build Job to consume
+        prior = _newest(others)
+        what = f"rebuild {job.name}" if job is not None else f"make Job\\{context.survey_id}.job"
+        return StatusItem("wincross_job", "WinCross job", TODO,
+                          f"Prior job {prior.name} is in Job; Build Job will {what} from it", prior, "wincross_job")
     if job is None:
-        return StatusItem("wincross_job", "WinCross job", TODO, f"Job\\{context.survey_id}.job not created yet", job_dir)
-    return StatusItem("wincross_job", "WinCross job", DONE, f"{job.name} saved {_when(job)}", job)
+        return StatusItem("wincross_job", "WinCross job", TODO,
+                          f"Job\\{context.survey_id}.job not created yet (put the prior wave's job in Job, "
+                          "then Build Job)", job_dir, "wincross_job")
+    return StatusItem("wincross_job", "WinCross job", DONE, f"{job.name} saved {_when(job)}", job, "wincross_job")
 
 
 def _data_files(context: ProjectContext) -> tuple[Path | None, Path | None, list[Path]]:
@@ -322,9 +330,9 @@ def deliverables_status(context: ProjectContext) -> StatusItem:
 STATUS_READERS = (
     questionnaire_status,
     table_gen_status,
-    wincross_job_status,
     data_status,
     merge_status,
+    wincross_job_status,  # built from the prior job once the trend merge has run
     open_end_status,
     qc_status,
     trend_tables_status,

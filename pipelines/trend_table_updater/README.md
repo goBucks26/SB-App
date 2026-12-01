@@ -11,6 +11,10 @@ the tables in `Job\NPA####.job` whose title starts with `Trend Table - `,
 backing the job up to `Job\Backups` first. See `docs\SURVEY_LAUNCHER.md`
 (Trend tables).
 
+`job_from_prior.py` (the launcher's Build Job) builds this wave's job from the
+prior wave's job, the trend merge's mapping and Table Gen's tables; see
+`docs\SURVEY_LAUNCHER.md` (Build Job).
+
 ## Use on its own
 
 1. Open `open_trend_table_updater.bat`.

@@ -756,10 +756,11 @@ CARRIED_METHODS = frozenset({"timeseries_extra", "timeseries_system", "secondary
 
 @dataclass(frozen=True)
 class MergeMapping:
-    """A trend merge's record (Data\\Merge\\merge_runs\\merge_*.json): for each
-    trend column (the merged data's name), this wave's column mapped into it."""
+    """A trend merge's record (Data\\Merge\\merge_runs\\merge_*.json). The merged
+    data keeps this wave's (the primary's) column names, so a trend column is
+    looked up by primary_col; secondary_col is the earlier waves' name for it."""
 
-    by_trend_column: dict[str, tuple[str, str, bool]]  # casefolded -> (this wave's column, method, confirmed)
+    by_trend_column: dict[str, tuple[str, str, bool]]  # casefolded -> (earlier waves' column, method, confirmed)
 
     @classmethod
     def read(cls, path: Path | str) -> "MergeMapping":
@@ -768,10 +769,10 @@ class MergeMapping:
         record = json.loads(Path(path).read_text(encoding="utf-8"))
         mapped: dict[str, tuple[str, str, bool]] = {}
         for row in record.get("column_mappings") or []:
-            trend_column = str(row.get("secondary_col") or "").strip()
+            trend_column = str(row.get("primary_col") or "").strip()
             if trend_column:
                 mapped[trend_column.casefold()] = (
-                    str(row.get("primary_col") or "").strip(),
+                    str(row.get("secondary_col") or "").strip(),
                     str(row.get("method") or "").strip(),
                     bool(row.get("manual_confirmed")),
                 )
@@ -782,12 +783,12 @@ class MergeMapping:
         hit = self.by_trend_column.get(variable.casefold())
         if hit is None:
             return None
-        source, method, confirmed = hit
-        if method in CARRIED_METHODS or not source:
-            return False, f"{variable}: carried over in the merge, not mapped this wave"
+        earlier, method, confirmed = hit
+        if method in CARRIED_METHODS:
+            return False, f"{variable}: carried over in the merge, not asked this wave"
         how = "confirmed" if confirmed else method.replace("_", " ") or "mapped"
-        origin = "" if source.casefold() == variable.casefold() else f" from this wave's {source}"
-        return True, f"{variable}: mapped this wave{origin} ({how})"
+        origin = f", earlier waves' {earlier}" if earlier and earlier.casefold() != variable.casefold() else ""
+        return True, f"{variable}: mapped this wave ({how}{origin})"
 
 
 def wave_evidence(mapping: MergeMapping | None, wave_data: WaveData | None, series: int):
@@ -805,6 +806,93 @@ def wave_evidence(mapping: MergeMapping | None, wave_data: WaveData | None, seri
         if verdict:
             return True, f"{variable}: answered in this wave's data (not in the merge mapping)"
         return False, f"{variable}: no answers in this wave's data"
+
+    return check
+
+
+GLOSSARY_TARGET_RE = re.compile(r"\b(?:assign|compute)\s+([A-Za-z0-9_]+)\s*=", re.IGNORECASE)
+GLOSSARY_SERIES_RE = re.compile(r"TIMESERIES\s*\(([^)]*)\)", re.IGNORECASE)
+NAME_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[()]|[^A-Za-z0-9_()]+")
+NOT_VARIABLES = frozenset({"and", "or", "not", "timeseries", "tn", "if", "assign", "compute", "declare"})
+
+
+def _section_body(text: str, name: str) -> str:
+    match = re.search(rf"^\[{name}\][ \t]*\r?\n", text, re.MULTILINE)
+    if match is None:
+        return ""
+    following = SECTION_RE.search(text, match.end())
+    return text[match.end(): following.start() if following else len(text)]
+
+
+def _line_names(line: str) -> list[str]:
+    """Variables a glossary line reads or sets (outside parentheses, which hold codes)."""
+    names: list[str] = []
+    depth = 0
+    for match in NAME_TOKEN_RE.finditer(line):
+        token = match.group(0)
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and re.fullmatch(r"\w*[A-Za-z_]\w*", token) and token.casefold() not in NOT_VARIABLES:
+            names.append(token)
+    return names
+
+
+def _series_in(spec: str) -> set[int]:
+    waves: set[int] = set()
+    for part in spec.split(","):
+        bounds = [piece.strip() for piece in part.split("-")]
+        if len(bounds) == 2 and all(b.isdigit() for b in bounds):
+            waves.update(range(int(bounds[0]), int(bounds[1]) + 1))
+        elif len(bounds) == 1 and bounds[0].isdigit():
+            waves.add(int(bounds[0]))
+    return waves
+
+
+def with_glossary(text: str, evidence):
+    """``evidence`` that also handles variables the job's glossary computes (PID from
+    Q104-Q106): such a variable counts as asked this wave when every variable its
+    glossary lines read was (following glossary variables down to data columns).
+    Only its most recent definition is read: its lines with no TIMESERIES condition,
+    plus those covering the newest wave any of its lines mention (TIMESERIES (8-11)
+    over (2-4)), as the glossary may not be extended for the new wave yet. A
+    variable the glossary does not compute goes to ``evidence``."""
+    by_target: dict[str, list[tuple[str, set[int]]]] = {}
+    for line in _section_body(text, "GLOSSARY").splitlines():
+        if line.lstrip().startswith("*"):
+            continue
+        target = GLOSSARY_TARGET_RE.search(line)
+        if target is None:
+            continue
+        waves: set[int] = set()
+        for spec in GLOSSARY_SERIES_RE.findall(line):
+            waves |= _series_in(spec)
+        by_target.setdefault(target.group(1).casefold(), []).append((line, waves))
+    computed: dict[str, list[str]] = {}
+    for key, lines in by_target.items():
+        newest = max((max(waves) for _line, waves in lines if waves), default=None)
+        computed[key] = [line for line, waves in lines if not waves or newest in waves]
+
+    def check(variable: str, seen: frozenset[str] = frozenset()) -> tuple[bool | None, str]:
+        key = variable.casefold()
+        lines = computed.get(key)
+        if not lines:
+            return evidence(variable)
+        sources: list[str] = []
+        for line in lines:
+            for name in _line_names(line):
+                if name.casefold() not in seen | {key} and name.casefold() not in {s.casefold() for s in sources}:
+                    sources.append(name)
+        if not sources:
+            return None, f"{variable}: computed in the glossary from no variables (can't tell)"
+        verdicts = [(name, *check(name, seen | {key})) for name in sources]
+        shown = ", ".join(name for name, _asked, _note in verdicts)
+        failed = next(((asked, note) for _name, asked, note in verdicts if asked is False), None) or next(
+            ((asked, note) for _name, asked, note in verdicts if asked is None), None)
+        if failed is None:
+            return True, f"{variable}: computed in the glossary from {shown}, all mapped this wave"
+        return failed[0], f"{variable}: computed in the glossary from {shown}; {failed[1]}"
 
     return check
 

@@ -20,6 +20,7 @@ from trend_table_updater_core import (
     update_job_trend_tables,
     update_trend_tables,
     wave_evidence,
+    with_glossary,
     write_glossary_text,
 )
 from trend_table_updater_gui import _dialog_initial_directory
@@ -495,7 +496,8 @@ class TrendTableUpdaterCoreTests(unittest.TestCase):
     def test_older_tables_are_suggested_from_the_merge_mapping_then_the_data(self) -> None:
         record = self._tmpdir() / "merge_1.json"
         record.write_text(json.dumps({"column_mappings": [
-            {"primary_col": "q18", "secondary_col": "3787_q18a", "method": "manual", "manual_confirmed": True},
+            # The merged data keeps this wave's names: 3787_Q18A is this wave's column, q18 the earlier waves'.
+            {"primary_col": "3787_q18a", "secondary_col": "q18", "method": "manual", "manual_confirmed": True},
             {"primary_col": "3787_q18b", "secondary_col": "3787_q18b", "method": "timeseries_extra"},
         ]}), encoding="utf-8")
         mapping = MergeMapping.read(record)
@@ -511,7 +513,7 @@ class TrendTableUpdaterCoreTests(unittest.TestCase):
         shares = by_title[self.DESCRIBES_A]
         self.assertTrue(shares.suggested)
         self.assertEqual(shares.last_series, 5)
-        self.assertEqual(shares.evidence, ("3787_Q18A: mapped this wave from this wave's q18 (confirmed)",))
+        self.assertEqual(shares.evidence, ("3787_Q18A: mapped this wave (confirmed, earlier waves' q18)",))
         fights = by_title["Trend Table - Describes - Fights for people like you"]
         self.assertFalse(fights.suggested)
         self.assertIn("carried over", fights.evidence[0])
@@ -525,6 +527,36 @@ class TrendTableUpdaterCoreTests(unittest.TestCase):
         self.assertTrue(no_record[self.DESCRIBES_A].suggested)
         self.assertIn("answered in this wave's data", no_record[self.DESCRIBES_A].evidence[0])
         self.assertFalse(no_record["Trend Table - Describes - Fights for people like you"].suggested)
+
+    def test_glossary_computed_variables_follow_their_sources(self) -> None:
+        job = (
+            "[GLOSSARY]\n DECLARE PID:1,AVAIL:1=0,ALLOC:1=0\n *** PID from Q104 (a comment)\n"
+            " IF Q104 (1) AND Q105 (1) ASSIGN PID = (1)\n IF Q104 (2,4) AND Q106 (1) ASSIGN PID = (3)\n"
+            " IF TIMESERIES (2-4) AND OLDQ (5) ASSIGN AVAIL = (1)\n"  # an older definition: not read
+            " IF TIMESERIES (8-11) AND Q8 (5) ASSIGN AVAIL = (1)\n"
+            " IF TIMESERIES (8-11) AND AVAIL (1) AND PID (1-3) ASSIGN ALLOC = (2)\n"
+            " IF TIMESERIES (8-11) AND GONE (1) ASSIGN BROKEN = (1)\n"
+            "[TABLES]\n" + ACTIVE_TABLE
+        )
+        mapped = {"q104", "q105", "q106", "q8"}
+
+        def base(variable):
+            if variable.casefold() == "gone":
+                return False, "GONE: carried over in the merge, not asked this wave"
+            if variable.casefold() in mapped:
+                return True, f"{variable}: mapped this wave (confirmed)"
+            return None, f"{variable}: not in the merge mapping or the data (can't tell)"
+
+        check = with_glossary(job, base)
+        asked, note = check("PID")
+        self.assertTrue(asked)
+        self.assertEqual(note, "PID: computed in the glossary from Q104, Q105, Q106, all mapped this wave")
+        self.assertTrue(check("ALLOC")[0])  # through AVAIL (its 8-11 definition) and PID
+        self.assertTrue(check("AVAIL")[0])
+        asked, note = check("BROKEN")
+        self.assertFalse(asked)
+        self.assertIn("GONE: carried over", note)
+        self.assertEqual(check("Q104"), (True, "Q104: mapped this wave (confirmed)"))  # not computed: as before
 
     def test_variables_of_the_latest_wave(self) -> None:
         self.assertEqual(latest_wave_variables(DESCRIBES_TABLE), {"3787_Q18A"})

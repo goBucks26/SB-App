@@ -27,6 +27,9 @@ from survey_launcher_core import (
     inspect_project_startup,
     load_launcher_settings,
     normalize_survey_id,
+    build_job_text,
+    finish_build_job,
+    plan_build_job,
     plan_table_gen,
     plan_trend_tables,
     record_tool_launch,
@@ -65,12 +68,13 @@ JOB_PHASES: tuple[tuple[str, tuple[Step, ...]], ...] = (
     ("Setup", (
         Step("questionnaire", "Project Startup", "project_startup"),
         Step("table_gen", "Table Gen", "wincross"),
-        Step("wincross_job", "WinCross job"),
     )),
     ("Fielding", (
         Step("data", "Data"),
         Step("quota_checker", "Quota check", "quota_checker"),
         Step("merge", "Merge (trend)", "table_merger"),
+        # Needs the trend merge's mapping: builds the job from the prior wave's job.
+        Step("wincross_job", "WinCross job", "wincross_job"),
         Step("open_ends", "Open ends", "open_end_coder"),
         Step("qc", "Preliminary QC", "prelim_qc"),
     )),
@@ -90,6 +94,7 @@ ACTION_BUTTON_LABELS = {
     "prelim_qc": "Run QC",
     "table_gen": "Run Table Gen",
     "trend_tables": "Update Trends",
+    "build_job": "Build Job",
 }
 
 
@@ -543,6 +548,9 @@ class SurveyLauncherApp:
         if tool.internal_action == "trend_tables":
             self.run_trend_tables(context)
             return
+        if tool.internal_action == "build_job":
+            self.run_build_job(context)
+            return
         if tool.key == "table_merger" and not self.test_run_var.get():
             self._seed_first_merge(context)
         try:
@@ -700,7 +708,7 @@ class SurveyLauncherApp:
             return
         add_older: set[str] = set()
         if older:
-            chosen = self._choose_older_trend_tables(run, older)
+            chosen = self._choose_older_trend_tables(run.new_series, run.merge_record, run.data, older)
             if chosen is None:
                 return
             add_older = chosen
@@ -739,7 +747,65 @@ class SurveyLauncherApp:
             buttons.append(("Open Backups", lambda: open_path(backup.parent)))
         self._result_dialog("Trend tables", message, buttons)
 
-    def _choose_older_trend_tables(self, run, older) -> set[str] | None:
+    def run_build_job(self, context: ProjectContext) -> None:
+        """Build Job\\NPA####.job from the prior wave's job (consumed), the trend
+        merge's mapping and this wave's Table Gen tables; add the new wave to the
+        trend tables (labelled PLACEHOLDER_DATE), choosing older tables first."""
+        test_run = bool(self.test_run_var.get())
+        try:
+            run = plan_build_job(context, test_run=test_run, app_root=self.app_root)
+        except Exception as exc:
+            messagebox.showerror("Build Job", str(exc))
+            return
+        if run.output.is_file() and not test_run and not messagebox.askyesno(
+            "Build Job",
+            f"{run.output.name} is already in Job. Build it again from {run.prior.name}?\n\n"
+            f"The current {run.output.name} is backed up to Job\\{run.backup_dir.name} first. "
+            "Close it in WinCross before going on.",
+        ):
+            return
+        try:
+            built = build_job_text(run, app_root=self.app_root)
+        except Exception as exc:
+            messagebox.showerror("Build Job", f"The job was not built:\n{exc}")
+            return
+        add_older: set[str] = set()
+        if built.older:
+            chosen = self._choose_older_trend_tables(built.new_series, run.merge_record, run.data, built.older)
+            if chosen is None:
+                return
+            add_older = chosen
+        try:
+            outcome = finish_build_job(context, run, built, add_older=add_older, app_root=self.app_root)
+        except Exception as exc:
+            self.status_var.set("Build Job failed")
+            messagebox.showerror("Build Job", f"The job was not written:\n{exc}")
+            return
+        self._refresh_steps()
+        build = outcome.build
+        self.log(f"Build Job: {outcome.output} from {run.prior.name}. Report: {outcome.report}")
+        trends = outcome.trends
+        trend_line = (f"Trend tables: wave {trends.new_series} ({trends.new_label}) added to {len(trends.updated)}."
+                      if trends is not None else "Trend tables: no new wave added.")
+        message = (
+            f"Built {outcome.output.name} from {run.prior.name}:\n"
+            f"  {len(build.matched)} prior tables adapted, {len(build.new)} new from Table Gen, "
+            f"{len(build.kept)} kept beside their neighbour, {len(build.dropped)} dropped\n"
+            f"  {build.renamed} variable names swapped to this wave's\n"
+            f"  {len(build.unmapped_lines)} glossary/banner line(s) read a column the merged data does not have\n"
+            f"{trend_line}"
+            + (f"\nPrior job moved to Job\\{outcome.consumed.parent.name}\\{outcome.consumed.name}"
+               if outcome.consumed else "")
+            + (f"\nBackup of the old {outcome.output.name}: {outcome.backup.name}" if outcome.backup else "")
+            + "\n\nThe report lists every table. Replace PLACEHOLDER_DATE with the field dates in WinCross."
+        )
+        self.status_var.set(f"Build Job: {outcome.output.name} written")
+        self._result_dialog("Build Job", message, [
+            ("Open Report", lambda: open_path(outcome.report)),
+            ("Open Job Folder", lambda: open_path(outcome.output.parent)),
+        ])
+
+    def _choose_older_trend_tables(self, new_series, merge_record, data, older) -> set[str] | None:
         """A checklist of the trend tables that end before the job's latest wave:
         ticked when the merge mapped (or the data answered) their questions this
         wave. Returns the ticked titles, or None if cancelled."""
@@ -749,13 +815,13 @@ class SurveyLauncherApp:
         dialog.grab_set()
         frame = ttk.Frame(dialog, padding=14)
         frame.pack(fill=tk.BOTH, expand=True)
-        source = (f"the merge mapping ({run.merge_record.name})" if run.merge_record is not None
-                  else f"{run.data.name} (no merge record found)")
+        source = (f"the merge mapping ({merge_record.name})" if merge_record is not None
+                  else f"{data.name} (no merge record found)")
         tk.Label(
             frame, justify=tk.LEFT, anchor="w", wraplength=620, background=brand.BACKGROUND, foreground=brand.INK,
             font=(brand.FONT, 9),
             text=(f"These trend tables end before the job's latest wave. Tick the ones to add wave "
-                  f"{run.new_series} to (after their own last wave). Ticks come from {source}: "
+                  f"{new_series} to (after their own last wave). Ticks come from {source}: "
                   "ticked when every question the table reads was mapped this wave."),
         ).pack(fill=tk.X, pady=(0, 10))
         rows = ttk.Frame(frame)

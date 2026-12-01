@@ -155,6 +155,18 @@ TOOLS: tuple[ToolSpec, ...] = (
         internal_action="table_gen",
     ),
     ToolSpec(
+        # Run from the launcher (finish_build_job): builds Job\NPA####.job from the
+        # prior wave's job, the trend merge's mapping and this wave's Table Gen
+        # tables, then adds the new wave to the trend tables.
+        key="wincross_job",
+        label="WinCross Job",
+        create_work_dir=("Job",),
+        existing_work_dirs=(("Job",),),
+        entry_candidates=(),
+        create_on_launch=False,
+        internal_action="build_job",
+    ),
+    ToolSpec(
         key="table_merger",
         label="Table Merger",
         create_work_dir=("Data",),
@@ -1486,7 +1498,7 @@ def trend_table_choices(run: TrendTablesRun, *, app_root: Path = APP_ROOT) -> li
     trend = _import_pipeline_module("trend_table_updater", "trend_table_updater_core", app_root)
     text, _encoding = trend.read_glossary_text(run.source)
     mapping = trend.MergeMapping.read(run.merge_record) if run.merge_record is not None else None
-    evidence = trend.wave_evidence(mapping, trend.read_wave_data(run.data), run.new_series)
+    evidence = trend.with_glossary(text, trend.wave_evidence(mapping, trend.read_wave_data(run.data), run.new_series))
     return trend.older_trend_tables(text, new_series=run.new_series, evidence=evidence)
 
 
@@ -1512,6 +1524,195 @@ def run_trend_tables(
         trend.write_glossary_text(run.output, result.text, encoding=encoding)
     record_tool_launch(context, TOOL_BY_KEY["trend_table_updater"], run.output.parent)
     return result, backup
+
+
+# Build Job writes this as the new wave's label in the trend tables; replace it
+# with the field dates in WinCross.
+TREND_PLACEHOLDER_LABEL = "PLACEHOLDER_DATE"
+
+
+@dataclass(frozen=True)
+class BuildJobRun:
+    """Building Job\\NPA####.job from the prior wave's job: ``prior`` (consumed, i.e.
+    moved to Job\\Backups, when it sits in this job's Job folder), the trend merge's
+    record, this wave's Table Gen TABLES and the merged data (for the trend wave)."""
+
+    prior: Path
+    consume: bool
+    tables: Path
+    merge_record: Path
+    output: Path
+    data: Path | None
+    backup_dir: Path | None
+
+
+def _newest_file(paths) -> Path | None:
+    files = [p for p in paths if p.is_file()]
+    return max(files, key=lambda p: p.stat().st_mtime) if files else None
+
+
+def prior_job_file(context: ProjectContext, earlier_code: str) -> tuple[Path, bool] | None:
+    """(the prior wave's job, whether it sits in this job's Job folder). A job file
+    in Job other than NPA####.job comes first (NPA<earlier code>.job preferred);
+    else the job file in the client's previous job's Job folder."""
+    job_dir = resolve_relative_directory(context.project_root, ("Job",))
+    wanted = f"npa{earlier_code}".casefold() if earlier_code else ""
+    if job_dir is not None:
+        others = [p for p in job_dir.glob("*.job")
+                  if p.is_file() and p.stem.casefold() != context.survey_id.casefold()]
+        if others:
+            named = [p for p in others if p.stem.casefold() == wanted]
+            return (named[0] if named else _newest_file(others)), True
+    prior_project = find_prior_job(context.project_root, context.survey_id)
+    prior_dir = resolve_relative_directory(prior_project, ("Job",)) if prior_project is not None else None
+    if prior_dir is not None:
+        jobs = [p for p in prior_dir.glob("*.job") if p.is_file()]
+        named = [p for p in jobs if p.stem.casefold() == wanted]
+        found = named[0] if named else _newest_file(jobs)
+        if found is not None:
+            return found, False
+    return None
+
+
+def plan_build_job(
+    context: ProjectContext, *, test_run: bool = False, app_root: Path = APP_ROOT,
+) -> BuildJobRun:
+    build = _import_pipeline_module("trend_table_updater", "job_from_prior", app_root)
+    record = merge_record_file(context, test_run=test_run)
+    if record is None:
+        raise FileNotFoundError("No trend merge record (Data\\Merge\\merge_runs). Run the trend merge first: "
+                                "its mapping says how the prior job's variables are named this wave.")
+    mapping = build.JobMapping.read(record)
+    found = prior_job_file(context, mapping.earlier_code)
+    if found is None:
+        raise FileNotFoundError(
+            f"No prior job file. Put the prior wave's job (e.g. NPA{mapping.earlier_code or '####'}.job) "
+            "in this job's Job folder."
+        )
+    prior, in_job_folder = found
+    table_gen = resolve_relative_directory(context.project_root, ("Job", "Table Gen"))
+    folders = []
+    if test_run and table_gen is not None:
+        test_table_gen = resolve_relative_directory(context.project_root, (TEST_RUN_FOLDER, "Job", "Table Gen"))
+        folders += table_gen_folders(test_table_gen)
+    tables = None
+    for folder in [*folders, *table_gen_folders(table_gen)]:
+        tables = _newest_file(folder.glob("*TABLES.autogen.txt"))
+        if tables is not None:
+            break
+    if tables is None:
+        raise FileNotFoundError("No Table Gen tables (Job\\Table Gen\\*TABLES.autogen.txt). Run Table Gen first.")
+    job_dir = prior.parent if in_job_folder else ensure_relative_directory(context.project_root, ("Job",))
+    name = f"{context.survey_id}.job"
+    existing = job_file(context)
+    if test_run:
+        output = mirror_in_test_dir(context, job_dir) / name
+    else:
+        output = existing if existing is not None else job_dir / name
+    merged = Path(mapping.merged_path) if mapping.merged_path else None
+    return BuildJobRun(
+        prior=prior, consume=in_job_folder and not test_run, tables=tables, merge_record=record,
+        output=output,
+        # The merge's own output first: it is this wave's merged data whatever its name.
+        data=merged if merged is not None and merged.is_file() else merged_data_file(context, test_run=test_run),
+        backup_dir=None if test_run else job_dir / TREND_BACKUP_FOLDER,
+    )
+
+
+@dataclass
+class BuiltJob:
+    """A job built in memory (not written yet), and what the trend step can add."""
+
+    text: str
+    encoding: str
+    build: Any  # job_from_prior.BuildResult
+    new_series: int | None  # the merged data's newest wave, None without data
+    older: list[Any]  # trend tables ending before the job's latest wave (to choose from)
+
+
+def build_job_text(run: BuildJobRun, *, app_root: Path = APP_ROOT) -> BuiltJob:
+    build = _import_pipeline_module("trend_table_updater", "job_from_prior", app_root)
+    trend = _import_pipeline_module("trend_table_updater", "trend_table_updater_core", app_root)
+    prior_text, encoding = trend.read_glossary_text(run.prior)
+    tables_text, _tables_encoding = trend.read_glossary_text(run.tables)
+    built = build.build_job(prior_text, tables_text, build.JobMapping.read(run.merge_record))
+    new_series = None
+    older: list[Any] = []
+    if run.data is not None and trend.job_trend_series(built.text) is not None:
+        wave_data = trend.read_wave_data(run.data)
+        new_series = wave_data.newest_series
+        mapping = trend.MergeMapping.read(run.merge_record)
+        try:
+            older = trend.older_trend_tables(
+                built.text, new_series=new_series,
+                evidence=trend.with_glossary(built.text, trend.wave_evidence(mapping, wave_data, new_series)),
+            )
+        except ValueError:
+            new_series, older = None, []  # the data is older than the job's trend tables: leave them
+    return BuiltJob(text=built.text, encoding=encoding, build=built, new_series=new_series, older=older)
+
+
+@dataclass(frozen=True)
+class BuildJobOutcome:
+    output: Path
+    report: Path
+    build: Any
+    trends: Any  # trend_table_updater_core.JobTrendResult, or None
+    backup: Path | None  # the replaced NPA####.job
+    consumed: Path | None  # where the prior job went
+    renamed: tuple[str, ...]  # companion files renamed to this job's name
+
+
+def finish_build_job(
+    context: ProjectContext, run: BuildJobRun, built: BuiltJob, *, add_older=(), app_root: Path = APP_ROOT,
+) -> BuildJobOutcome:
+    """Add the trend wave (labelled PLACEHOLDER_DATE) to the built job, write it to
+    Job\\NPA####.job (backing up one already there) and consume the prior job."""
+    trend = _import_pipeline_module("trend_table_updater", "trend_table_updater_core", app_root)
+    text = built.text
+    trends = None
+    if built.new_series is not None:
+        trends = trend.update_job_trend_tables(
+            text, new_series=built.new_series, new_label=TREND_PLACEHOLDER_LABEL, add_older=add_older,
+        )
+        text = trends.text
+    stamp = datetime.now().strftime("%m-%d-%Y_%H%M%S")
+    backup = consumed = None
+    renamed: list[str] = []
+    if run.backup_dir is not None:
+        run.backup_dir.mkdir(parents=True, exist_ok=True)
+        if run.output.is_file():
+            backup = run.backup_dir / f"{run.output.stem}(BuildBackup {stamp}){run.output.suffix}"
+            shutil.copy2(run.output, backup)
+    run.output.parent.mkdir(parents=True, exist_ok=True)
+    trend.write_glossary_text(run.output, text, encoding=built.encoding)
+    if run.consume and run.backup_dir is not None and run.prior.resolve() != run.output.resolve():
+        consumed = run.backup_dir / f"{run.prior.stem}(PriorJob {stamp}){run.prior.suffix}"
+        shutil.move(str(run.prior), str(consumed))
+        # WinCross keeps a job's chart, style and run files beside it under the same name.
+        for companion in sorted(run.prior.parent.glob(f"{run.prior.stem}.*")):
+            target = run.output.with_suffix(companion.suffix)
+            if companion.is_file() and companion.suffix.casefold() != ".job" and not target.exists():
+                companion.rename(target)
+                renamed.append(f"{companion.name} -> {target.name}")
+    report_dir = run.backup_dir if run.backup_dir is not None else run.output.parent
+    report = report_dir / f"{run.output.stem}(Build report {stamp}).txt"
+    lines = [f"Built {run.output.name} from {run.prior.name}", f"Table Gen: {run.tables.name}",
+             f"Merge record: {run.merge_record.name}", ""]
+    lines.append(built.build.report())
+    if trends is not None:
+        lines += [f"Trend tables: wave {trends.new_series} ({trends.new_label}) added to {len(trends.updated)}:",
+                  *[f"  {line}" for line in trends.updated], "Trend tables left as they were:",
+                  *([f"  {line}" for line in trends.skipped] or ["  (none)"])]
+    else:
+        lines.append("Trend tables: no new wave added (no merged data, or no trend tables).")
+    if consumed is not None:
+        lines += ["", f"Prior job moved to {consumed}", *renamed]
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    record_tool_launch(context, TOOL_BY_KEY["wincross_job"], run.output.parent)
+    return BuildJobOutcome(output=run.output, report=report, build=built.build, trends=trends,
+                           backup=backup, consumed=consumed, renamed=tuple(renamed))
 
 
 def stale_packaged_apps(app_root: Path = APP_ROOT) -> list[str]:
