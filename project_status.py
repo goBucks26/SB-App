@@ -19,6 +19,7 @@ from typing import Iterable
 
 from survey_launcher_core import (
     ProjectContext,
+    data_file_prefix,
     find_prior_job,
     inspect_project_startup,
     is_final_questionnaire_name,
@@ -73,7 +74,8 @@ def _glob(folder: Path | None, pattern: str) -> list[Path]:
 
 
 def _data_name_re(context: ProjectContext) -> re.Pattern[str]:
-    return re.compile(rf"^{re.escape(context.survey_id)}[A-Za-z0-9_]*$", re.IGNORECASE)
+    # By the job number: a test copy NPA3887PT has NPA3887PT.csv and the merge's NPA3887ts.csv.
+    return re.compile(rf"^{re.escape(data_file_prefix(context))}[A-Za-z0-9_]*$", re.IGNORECASE)
 
 
 def questionnaire_status(context: ProjectContext) -> StatusItem:
@@ -176,7 +178,7 @@ def _data_files(context: ProjectContext) -> tuple[Path | None, Path | None, list
     name_re = _data_name_re(context)
     files = [p for p in _glob(data_dir, "*.csv") if name_re.match(p.stem)]
     current = next((p for p in files if p.stem.casefold() == context.survey_id.casefold()), None)
-    ts_prefix = f"{context.survey_id}ts".casefold()
+    ts_prefix = f"{data_file_prefix(context)}ts".casefold()
     timeseries = _newest(p for p in files if p.stem.casefold().startswith(ts_prefix))
     return current, timeseries, files
 

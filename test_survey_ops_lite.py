@@ -1077,6 +1077,20 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertIsNone(outcome.trends)  # no merged data: no trend wave
         self.assertFalse((root / "Job" / "Backups").exists())
 
+    def test_a_suffixed_survey_id_finds_the_job_numbers_merged_data(self) -> None:
+        import project_status
+
+        root = self._case_dir() / "NPA9979pt"
+        data = root / "Data"
+        data.mkdir(parents=True)
+        self._write_csv(data / "NPA9979PT.csv", [["survnum", "q1"], ["1", "1"]])
+        self._write_csv(data / "NPA9979ts.csv", [["survnum", "timeseries", "q1"], ["1", "2", "1"]])
+        context = core.ProjectContext.from_values("NPA9979PT", root)
+        self.assertEqual(core.data_file_prefix(context), "NPA9979")
+        self.assertEqual(core.merged_data_file(context), data / "NPA9979ts.csv")
+        current, timeseries, files = project_status._data_files(context)
+        self.assertEqual((current.name, timeseries.name), ("NPA9979PT.csv", "NPA9979ts.csv"))
+
     def test_test_run_trend_tables_write_to_platform_test_and_leave_the_job(self) -> None:
         context, job, _data = self._trend_job()
         original = job.read_bytes()

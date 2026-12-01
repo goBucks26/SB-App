@@ -1422,10 +1422,17 @@ def job_file(context: ProjectContext) -> Path | None:
     return next((p for p in job_dir.iterdir() if p.is_file() and p.name.casefold() == wanted), None)
 
 
+def data_file_prefix(context: ProjectContext) -> str:
+    """'NPA3887': data files are named by the job number, also for a test copy of a
+    job whose survey ID has a suffix (NPA3887PT's trend merge writes NPA3887ts.csv)."""
+    match = re.search(r"\d{4,}", context.survey_id)
+    return f"NPA{match.group(0)}" if match else context.survey_id
+
+
 def merged_data_file(context: ProjectContext, *, test_run: bool = False) -> Path | None:
     """The newest merged (timeseries) data, Data\\NPA####ts*.csv; a test run's
     own merge output in PlatformTest\\Data first."""
-    pattern = f"{context.survey_id}ts*.csv"
+    pattern = f"{data_file_prefix(context)}ts*.csv"
 
     def newest(paths) -> Path | None:
         files = [p for p in paths if p.is_file()]

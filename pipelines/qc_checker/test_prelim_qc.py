@@ -128,6 +128,13 @@ class PrelimQcTests(unittest.TestCase):
             path.unlink()
         self.assertEqual(qc.find_inputs(self.project, "NPA9999").data_path.name, "NPA9999.csv")  # no trend yet
 
+    def test_a_test_copy_with_a_suffixed_survey_id_finds_the_job_numbers_trended_data(self) -> None:
+        data = self.project / "Data"
+        (data / "NPA9999PT.csv").write_text("q2\n1\n", encoding="utf-8")  # the test copy's day file, newest
+        inputs = qc.find_inputs(self.project, "NPA9999PT")
+        self.assertEqual(inputs.data_path.name, "NPA9999ts.csv")  # the merge names it by the job number
+        self.assertEqual(inputs.tables_path.name, "NPA9999.job")
+
     def test_missing_variables_are_critical_but_glossary_variables_are_defined(self) -> None:
         self.assertEqual(self._find("`GHOST` is referenced")[0].severity, "Critical")
         self.assertEqual(self._find("reads `MISSINGVAR`")[0].severity, "Critical")

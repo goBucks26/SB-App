@@ -447,7 +447,12 @@ def find_inputs(project_root: Path, survey_id: str = "") -> QcInputs:
     """Locate inputs in a project folder: Job\\NPA####.job (else Table Gen TABLES), Table Gen JSON, Data file."""
     code = survey_id.upper().replace("NPA", "") or next(iter(re.findall(r"NPA(\d{4})", project_root.name, re.I)), "")
     job_dir = project_root / "Job"
-    tables = next((p for p in job_dir.glob("*") if p.suffix.casefold() == ".job" and code and code in p.stem), None) if job_dir.is_dir() else None
+    # The survey's own job (NPA3887PT.job for a test copy), else one named by the job number.
+    number = next(iter(re.findall(r"\d{4,}", code)), code)
+    jobs = [p for p in job_dir.glob("*.job") if p.is_file()] if job_dir.is_dir() and code else []
+    tables = next((p for p in jobs if p.stem.casefold() == f"npa{code}".casefold()), None) or next(
+        (p for p in jobs if code.casefold() in p.stem.casefold()), None) or next(
+        (p for p in jobs if number and number in p.stem), None)
     table_gen = job_dir / "Table Gen"
     if tables is None and table_gen.is_dir():
         tables = next(iter(sorted(table_gen.glob("*TABLES.autogen.txt"), key=lambda p: p.stat().st_mtime, reverse=True)), None)
@@ -457,17 +462,19 @@ def find_inputs(project_root: Path, survey_id: str = "") -> QcInputs:
         questionnaire = max(jsons, key=lambda p: p.stat().st_mtime, default=None)
     data_dir = project_root / "Data"
     data = None
-    if data_dir.is_dir() and code:
+    # Data files are named by the job number (NPA3887ts.csv), also for a test copy
+    # of a job whose survey ID has a suffix (NPA3887PT).
+    if data_dir.is_dir() and number:
         # Always the trended data when there is any: the newest NPA####ts* file
         # (the merge's NPA####ts.csv, then sample balancing's NPA####tsSB.csv and
         # appends' NPA####ts_appendSB.csv), even when a day's plain NPA####.csv is
         # newer. Without one, the newest NPA#### file. XLSX only when there is no CSV.
-        name_re = re.compile(rf"^NPA{code}[A-Za-z0-9_]*$", re.IGNORECASE)
+        name_re = re.compile(rf"^NPA{number}[A-Za-z0-9_]*$", re.IGNORECASE)
         hits = [
-            p for p in data_dir.glob(f"NPA{code}*")
+            p for p in data_dir.glob(f"NPA{number}*")
             if p.suffix.casefold() in {".csv", ".xlsx"} and name_re.match(p.stem)
         ]
-        trended = [p for p in hits if p.stem.casefold().startswith(f"npa{code}ts".casefold())]
+        trended = [p for p in hits if p.stem.casefold().startswith(f"npa{number}ts")]
         pool = trended or hits
         if pool:
             data = max(pool, key=lambda p: (p.suffix.casefold() == ".csv", p.stat().st_mtime))
