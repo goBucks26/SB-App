@@ -206,15 +206,16 @@ TOOLS: tuple[ToolSpec, ...] = (
         create_on_launch=False,
     ),
     ToolSpec(
+        # Run from the launcher (run_trend_tables): adds the merged data's newest
+        # wave to the "Trend Table - " tables in Job\NPA####.job, with no window.
+        # The Trend Table Updater window still works on its own for glossary text.
         key="trend_table_updater",
         label="Trend Table Updater",
-        create_work_dir=("Job", "Table Gen"),
-        existing_work_dirs=(("Job", "Table Gen"),),
-        entry_candidates=(
-            ("pipelines", "trend_table_updater", "dist", "trend_table_updater.exe"),
-            ("pipelines", "trend_table_updater", "trend_table_updater_gui.py"),
-        ),
+        create_work_dir=("Job",),
+        existing_work_dirs=(("Job",),),
+        entry_candidates=(),
         create_on_launch=False,
+        internal_action="trend_tables",
     ),
     ToolSpec(
         key="auto_results",
@@ -1395,6 +1396,122 @@ def run_table_gen(run: TableGenRun, *, app_root: Path = APP_ROOT) -> tuple[int, 
     if result.returncode == 0 and not run.tables.is_file():
         return 1, output + f"\nThe tables file was not written: {run.tables}"
     return result.returncode, output
+
+
+TREND_BACKUP_FOLDER = "Backups"
+
+
+def job_file(context: ProjectContext) -> Path | None:
+    """The job's WinCross job file, Job\\NPA####.job, if it is there."""
+    job_dir = resolve_relative_directory(context.project_root, ("Job",))
+    wanted = f"{context.survey_id}.job".casefold()
+    if job_dir is None:
+        return None
+    return next((p for p in job_dir.iterdir() if p.is_file() and p.name.casefold() == wanted), None)
+
+
+def merged_data_file(context: ProjectContext, *, test_run: bool = False) -> Path | None:
+    """The newest merged (timeseries) data, Data\\NPA####ts*.csv; a test run's
+    own merge output in PlatformTest\\Data first."""
+    pattern = f"{context.survey_id}ts*.csv"
+
+    def newest(paths) -> Path | None:
+        files = [p for p in paths if p.is_file()]
+        return max(files, key=lambda p: p.stat().st_mtime) if files else None
+
+    if test_run:
+        test_data = resolve_relative_directory(context.project_root, (TEST_RUN_FOLDER, "Data"))
+        found = newest(test_data.rglob(pattern)) if test_data is not None else None
+        if found is not None:
+            return found
+    data_dir = resolve_relative_directory(context.project_root, ("Data",))
+    return newest(data_dir.glob(pattern)) if data_dir is not None else None
+
+
+@dataclass(frozen=True)
+class TrendTablesRun:
+    """Adding this wave to the job's "Trend Table - " tables: read ``source``, write
+    ``output`` (the same Job\\NPA####.job, or its PlatformTest copy in a test run),
+    backing the live job up in Job\\Backups first."""
+
+    source: Path
+    output: Path
+    data: Path
+    new_series: int
+    backup_dir: Path | None
+    merge_record: Path | None = None  # the trend merge's mapping, evidence for older tables
+
+
+def merge_record_file(context: ProjectContext, *, test_run: bool = False) -> Path | None:
+    """The newest trend merge record, Data\\Merge\\merge_runs\\merge_*.json; a test
+    run's own merge in PlatformTest first."""
+    roots = [(TEST_RUN_FOLDER, "Data", "Merge")] if test_run else []
+    for parts in [*roots, ("Data", "Merge")]:
+        merge_dir = resolve_relative_directory(context.project_root, parts)
+        runs = [p for p in merge_dir.glob("merge_runs/merge_*.json") if p.is_file()] if merge_dir is not None else []
+        if runs:
+            return max(runs, key=lambda p: p.stat().st_mtime)
+    return None
+
+
+def plan_trend_tables(
+    context: ProjectContext, *, test_run: bool = False, app_root: Path = APP_ROOT,
+) -> TrendTablesRun:
+    trend = _import_pipeline_module("trend_table_updater", "trend_table_updater_core", app_root)
+    live = job_file(context)
+    if live is None:
+        raise FileNotFoundError(f"Job\\{context.survey_id}.job is missing. Save the WinCross job there first.")
+    data = merged_data_file(context, test_run=test_run)
+    if data is None:
+        raise FileNotFoundError(
+            f"No merged data (Data\\{context.survey_id}ts*.csv) yet. Run the trend merge first: "
+            "the new wave's number comes from it."
+        )
+    wave_data = trend.read_wave_data(data)
+    if test_run:
+        output = mirror_in_test_dir(context, live.parent) / live.name
+        source = output if output.is_file() else live  # a second test run builds on the first
+        backup_dir = None
+    else:
+        output = source = live
+        backup_dir = live.parent / TREND_BACKUP_FOLDER
+    return TrendTablesRun(source=source, output=output, data=data,
+                          new_series=wave_data.newest_series, backup_dir=backup_dir,
+                          merge_record=merge_record_file(context, test_run=test_run))
+
+
+def trend_table_choices(run: TrendTablesRun, *, app_root: Path = APP_ROOT) -> list[Any]:
+    """The job's older trend tables (ending before its latest wave), each suggested
+    or not from the merge mapping (else the merged data): for the user to choose."""
+    trend = _import_pipeline_module("trend_table_updater", "trend_table_updater_core", app_root)
+    text, _encoding = trend.read_glossary_text(run.source)
+    mapping = trend.MergeMapping.read(run.merge_record) if run.merge_record is not None else None
+    evidence = trend.wave_evidence(mapping, trend.read_wave_data(run.data), run.new_series)
+    return trend.older_trend_tables(text, new_series=run.new_series, evidence=evidence)
+
+
+def run_trend_tables(
+    context: ProjectContext, run: TrendTablesRun, label: str, *, add_older=(), app_root: Path = APP_ROOT,
+) -> tuple[Any, Path | None]:
+    """Add wave ``run.new_series`` (labelled ``label``) to the trend tables at the
+    job's latest wave, and to the older tables titled in ``add_older``, then save
+    the job. Returns (the result, the backup path or None). Nothing is written when
+    no table changes."""
+    trend = _import_pipeline_module("trend_table_updater", "trend_table_updater_core", app_root)
+    text, encoding = trend.read_glossary_text(run.source)
+    result = trend.update_job_trend_tables(
+        text, new_series=run.new_series, new_label=label, add_older=add_older,
+    )
+    backup = None
+    if result.changed:
+        if run.backup_dir is not None:
+            run.backup_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%m-%d-%Y_%H%M%S")
+            backup = run.backup_dir / f"{run.source.stem}(TrendBackup {stamp}){run.source.suffix}"
+            shutil.copy2(run.source, backup)
+        trend.write_glossary_text(run.output, result.text, encoding=encoding)
+    record_tool_launch(context, TOOL_BY_KEY["trend_table_updater"], run.output.parent)
+    return result, backup
 
 
 def stale_packaged_apps(app_root: Path = APP_ROOT) -> list[str]:

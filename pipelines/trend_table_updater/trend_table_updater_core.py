@@ -76,17 +76,24 @@ def split_table_chunks(text: str) -> list[str]:
     return TABLE_START_RE.split(text)
 
 
+TITLE_LINE_INDEX = 2  # a table is its ID line, its banner/options line, then its title
+TREND_TITLE_PREFIX = "trend table -"
+
+
+def _title_line(lines: list[str]) -> str:
+    return lines[TITLE_LINE_INDEX].strip() if len(lines) > TITLE_LINE_INDEX else ""
+
+
 def _table_title(lines: list[str]) -> str:
-    return next(
-        (line.strip() for line in lines if "trend table -" in line.casefold()),
-        lines[0].strip() if lines else "Unknown trend table",
-    )
+    return _title_line(lines) or (lines[0].strip() if lines else "Unknown trend table")
 
 
 def _is_trend_table_chunk(chunk: str) -> bool:
+    """Only a table whose title (its name) starts with "Trend Table - " is a trend table;
+    the words elsewhere in a table never make it one."""
     if not TABLE_HEADER_RE.match(chunk):
         return False
-    return any("trend table -" in line.casefold() for line in chunk.splitlines())
+    return _title_line(chunk.splitlines()).casefold().startswith(TREND_TITLE_PREFIX)
 
 
 def _wave_rows(lines: list[str]) -> list[tuple[int, re.Match[str]]]:
@@ -483,6 +490,323 @@ def update_trend_tables(
         new_series=new_series,
         new_label=label,
     )
+
+
+# --- WinCross job files (Job\NPA####.job) -----------------------------------
+# A job file is INI-like ([GLOSSARY], [TABLES], [BANNERS], ...). Only tables in
+# [TABLES] whose title starts with "Trend Table - " are read or changed; every
+# other byte of the job is written back as it was.
+
+SECTION_RE = re.compile(r"^\[[A-Z0-9_ ]+\][ \t]*\r?$", re.MULTILINE)
+# A variable name before its "(codes)": Q109, q6c, 3787_Q18A (may start with a digit, never all digits).
+VARIABLE_RE = re.compile(r"\b(\w*[A-Za-z_]\w*)\s*\(")
+FILTERED_HEADER_RE = re.compile(
+    r"^\s*[^\^\r\n]*\S\^TIMESERIES\s*\((?P<series>\d+)\)\s+AND\s+[^\^\r\n]+\^[^\r\n]*DV\s*$", re.IGNORECASE,
+)
+
+
+def tables_section(text: str) -> tuple[int, int]:
+    """(start, end) of the [TABLES] section's body in a job file."""
+    match = re.search(r"^\[TABLES\][ \t]*\r?\n", text, re.MULTILINE)
+    if match is None:
+        raise ValueError("No [TABLES] section in this job file.")
+    following = SECTION_RE.search(text, match.end())
+    return match.end(), following.start() if following else len(text)
+
+
+def _wave_headers(lines: list[str]) -> list[tuple[int, int]]:
+    """(line index, series) of every wave header: plain and filtered (… AND Q109 (1-3))."""
+    headers = []
+    for index, line in enumerate(lines):
+        content = line.rstrip("\r\n")
+        match = WAVE_RE.match(content) or FILTERED_HEADER_RE.match(content)
+        if match:
+            headers.append((index, int(match.group("series"))))
+    return headers
+
+
+def table_latest_series(chunk: str) -> int | None:
+    headers = _wave_headers(chunk.splitlines(keepends=True))
+    return max(series for _index, series in headers) if headers else None
+
+
+def latest_wave_variables(chunk: str) -> set[str]:
+    """Data variables the table's latest wave rows read (Q109, 3787_Q18A, ...), TIMESERIES aside."""
+    lines = chunk.splitlines(keepends=True)
+    headers = _wave_headers(lines)
+    if not headers:
+        return set()
+    latest = max(series for _index, series in headers)
+    names: set[str] = set()
+    series_re = re.compile(rf"TIMESERIES\s*\(\s*{latest}\s*\)", re.IGNORECASE)
+    for line in lines:
+        parts = line.split("^")
+        if len(parts) < 3 or not series_re.search(parts[1]):
+            continue
+        names.update(name for name in VARIABLE_RE.findall(parts[1]) if name.casefold() != "timeseries")
+    return names
+
+
+@dataclass(frozen=True)
+class JobTrendResult:
+    text: str
+    new_series: int
+    new_label: str
+    prior_series: int
+    updated: tuple[str, ...]  # one line per table changed
+    skipped: tuple[str, ...]  # one line per trend table left as it was
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.updated)
+
+
+def job_trend_series(text: str, skip_bracketed_year_titles: bool = True) -> int | None:
+    """The newest wave any of the job's trend tables reaches (archive tables aside),
+    or None without trend tables. Tables for questions not asked every wave end
+    earlier, so the newest wave, not the commonest, is the job's current one."""
+    start, end = tables_section(text)
+    latest = []
+    for chunk in split_table_chunks(text[start:end]):
+        if not _is_trend_table_chunk(chunk):
+            continue
+        if skip_bracketed_year_titles and ARCHIVE_TITLE_RE.search(_table_title(chunk.splitlines())):
+            continue
+        series = table_latest_series(chunk)
+        if series is not None:
+            latest.append(series)
+    return max(latest) if latest else None
+
+
+def _job_prior(text: str, new_series: int, skip_bracketed_year_titles: bool) -> int:
+    prior = job_trend_series(text, skip_bracketed_year_titles)
+    if prior is None:
+        raise ValueError('No "Trend Table - " tables with waves in the job\'s [TABLES].')
+    if new_series < prior:
+        raise ValueError(
+            f"The data's newest wave is {new_series}, but the job's trend tables already reach wave {prior}. "
+            "Check the merged data is this job's."
+        )
+    return prior
+
+
+@dataclass(frozen=True)
+class OlderTable:
+    """A trend table ending before the job's latest wave (a question not asked every
+    wave): whether to add the new wave is the user's choice, suggested from evidence."""
+
+    title: str
+    last_series: int
+    variables: tuple[str, ...]
+    suggested: bool
+    evidence: tuple[str, ...]  # one line per variable
+
+
+def older_trend_tables(
+    text: str, *, new_series: int, evidence, skip_bracketed_year_titles: bool = True,
+) -> list[OlderTable]:
+    """The job's trend tables that end before its latest wave. ``evidence(variable)``
+    returns (asked this wave: True / False / None for can't tell, a note); a table
+    is suggested when every variable its latest wave reads was asked."""
+    prior = _job_prior(text, new_series, skip_bracketed_year_titles)
+    start, end = tables_section(text)
+    tables: list[OlderTable] = []
+    for chunk in split_table_chunks(text[start:end]):
+        if not _is_trend_table_chunk(chunk):
+            continue
+        title = _table_title(chunk.splitlines())
+        last = table_latest_series(chunk)
+        if (skip_bracketed_year_titles and ARCHIVE_TITLE_RE.search(title)) or last is None or last >= prior:
+            continue
+        variables = tuple(sorted(latest_wave_variables(chunk), key=str.casefold))
+        verdicts = [evidence(name) for name in variables]
+        tables.append(OlderTable(
+            title=title, last_series=last, variables=variables,
+            suggested=bool(verdicts) and all(asked is True for asked, _note in verdicts),
+            evidence=tuple(note for _asked, note in verdicts) or ("no variables found in its rows",),
+        ))
+    return tables
+
+
+def update_job_trend_tables(
+    text: str,
+    *,
+    new_series: int,
+    new_label: str,
+    add_older=(),
+    skip_bracketed_year_titles: bool = True,
+) -> JobTrendResult:
+    """Add wave ``new_series`` to each "Trend Table - " table in the job's [TABLES].
+
+    A table ending at the newest wave any trend table reaches gets the new wave. One
+    ending earlier (a question not asked every wave) gets it, after its own last
+    wave, only when its title is in ``add_older`` (the user's choice; see
+    older_trend_tables). A table that already has the wave is left alone, so
+    running again changes nothing."""
+    label = re.sub(r"\s+", " ", str(new_label)).strip().upper()
+    if not label:
+        raise ValueError("Enter a label for the new wave.")
+    start, end = tables_section(text)
+    section = text[start:end]
+    prior = _job_prior(text, new_series, skip_bracketed_year_titles)
+    chosen = set(add_older)
+    output: list[str] = []
+    updated: list[str] = []
+    skipped: list[str] = []
+    for chunk in split_table_chunks(section):
+        if not _is_trend_table_chunk(chunk):
+            output.append(chunk)
+            continue
+        title = _table_title(chunk.splitlines())
+        last = table_latest_series(chunk)
+        if skip_bracketed_year_titles and ARCHIVE_TITLE_RE.search(title):
+            reason = "archive table"
+        elif last is None:
+            reason = "no waves found"
+        elif last >= new_series:
+            reason = f"already has wave {last}"
+        elif last == prior or title in chosen:
+            reason = ""
+        else:
+            reason = f"ends at wave {last}; not chosen"
+        if reason:
+            output.append(chunk)
+            skipped.append(f"{title} ({reason})")
+            continue
+        changed, did_change, message = _update_table(
+            chunk, prior_series=last, new_series=new_series, new_label=label,
+            skip_bracketed_year_titles=skip_bracketed_year_titles,
+        )
+        output.append(changed)
+        if did_change:
+            updated.append(message if last == prior else f"{message} (added after wave {last})")
+        else:
+            skipped.append(f"{title} ({message})")
+    return JobTrendResult(
+        text=text[:start] + "".join(output) + text[end:],
+        new_series=new_series, new_label=label, prior_series=prior,
+        updated=tuple(updated), skipped=tuple(skipped),
+    )
+
+
+@dataclass(frozen=True)
+class WaveData:
+    """What a merged (timeseries) data file holds: its newest wave, and per wave
+    the columns with at least one answer."""
+
+    newest_series: int
+    columns: frozenset[str]  # casefolded
+    answered: dict[int, frozenset[str]]
+
+    def asked(self, series: int):
+        """A function: were all these variables answered in ``series``? (None: not data columns)"""
+        answered = self.answered.get(series, frozenset())
+
+        def check(variables: set[str]) -> bool | None:
+            names = {name.casefold() for name in variables}
+            if not names or not names <= self.columns:
+                return None  # not columns of the data (e.g. defined in WinCross): can't tell
+            return names <= answered
+
+        return check
+
+
+def read_wave_data(path: Path | str) -> WaveData:
+    import csv
+
+    raw = Path(path).read_bytes()
+    try:
+        raw_text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # Survey exports mix encodings; only blank vs. answered matters here,
+        # and Latin-1 decodes every byte.
+        raw_text = raw.decode("latin-1")
+    reader = csv.reader(raw_text.splitlines())
+    header = next(reader, None)
+    if not header:
+        raise ValueError(f"{Path(path).name} is empty.")
+    names = [name.strip().casefold() for name in header]
+    if "timeseries" not in names:
+        raise ValueError(f"{Path(path).name} has no timeseries column; merge this wave's data first.")
+    ts_index = names.index("timeseries")
+    answered: dict[int, set[str]] = {}
+    for row in reader:
+        if len(row) <= ts_index:
+            continue
+        try:
+            series = int(float(row[ts_index]))
+        except ValueError:
+            continue
+        seen = answered.setdefault(series, set())
+        for name, value in zip(names, row):
+            if value.strip():
+                seen.add(name)
+    if not answered:
+        raise ValueError(f"{Path(path).name} has no timeseries values.")
+    return WaveData(
+        newest_series=max(answered), columns=frozenset(names),
+        answered={series: frozenset(seen) for series, seen in answered.items()},
+    )
+
+
+# Merge mappings that only carry an earlier wave's column on, with no column of
+# this wave behind them (the Table Merger's derived methods, join aside).
+CARRIED_METHODS = frozenset({"timeseries_extra", "timeseries_system", "secondary_extra"})
+
+
+@dataclass(frozen=True)
+class MergeMapping:
+    """A trend merge's record (Data\\Merge\\merge_runs\\merge_*.json): for each
+    trend column (the merged data's name), this wave's column mapped into it."""
+
+    by_trend_column: dict[str, tuple[str, str, bool]]  # casefolded -> (this wave's column, method, confirmed)
+
+    @classmethod
+    def read(cls, path: Path | str) -> "MergeMapping":
+        import json
+
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+        mapped: dict[str, tuple[str, str, bool]] = {}
+        for row in record.get("column_mappings") or []:
+            trend_column = str(row.get("secondary_col") or "").strip()
+            if trend_column:
+                mapped[trend_column.casefold()] = (
+                    str(row.get("primary_col") or "").strip(),
+                    str(row.get("method") or "").strip(),
+                    bool(row.get("manual_confirmed")),
+                )
+        return cls(mapped)
+
+    def evidence(self, variable: str) -> tuple[bool, str] | None:
+        """(asked this wave, note), or None when the variable is not a mapped column."""
+        hit = self.by_trend_column.get(variable.casefold())
+        if hit is None:
+            return None
+        source, method, confirmed = hit
+        if method in CARRIED_METHODS or not source:
+            return False, f"{variable}: carried over in the merge, not mapped this wave"
+        how = "confirmed" if confirmed else method.replace("_", " ") or "mapped"
+        origin = "" if source.casefold() == variable.casefold() else f" from this wave's {source}"
+        return True, f"{variable}: mapped this wave{origin} ({how})"
+
+
+def wave_evidence(mapping: MergeMapping | None, wave_data: WaveData | None, series: int):
+    """``evidence`` for older_trend_tables: the merge mapping first; a variable it
+    does not list is checked in the merged data (answered in ``series``)."""
+    asked = wave_data.asked(series) if wave_data is not None else None
+
+    def check(variable: str) -> tuple[bool | None, str]:
+        found = mapping.evidence(variable) if mapping is not None else None
+        if found is not None:
+            return found
+        verdict = asked({variable}) if asked is not None else None
+        if verdict is None:
+            return None, f"{variable}: not in the merge mapping or the data (can't tell)"
+        if verdict:
+            return True, f"{variable}: answered in this wave's data (not in the merge mapping)"
+        return False, f"{variable}: no answers in this wave's data"
+
+    return check
 
 
 def suggested_output_path(input_path: Path | str, new_label: str) -> Path:

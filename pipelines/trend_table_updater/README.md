@@ -3,7 +3,15 @@
 Standalone WinCross glossary tool for adding a new wave to existing `TTREND`
 tables and recalculating their `NET CHANGE` formulas.
 
-## Use
+## From the Survey Launcher
+
+The launcher's Trend tables step (**Update Trends**) runs this tool's core on
+the job file itself, with no window: it adds the merged data's newest wave to
+the tables in `Job\NPA####.job` whose title starts with `Trend Table - `,
+backing the job up to `Job\Backups` first. See `docs\SURVEY_LAUNCHER.md`
+(Trend tables).
+
+## Use on its own
 
 1. Open `open_trend_table_updater.bat`.
 2. Paste glossary text or load a TXT file.

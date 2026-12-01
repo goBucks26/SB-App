@@ -1,15 +1,25 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import shutil
 import unittest
 import uuid
 
 from trend_table_updater_core import (
+    MergeMapping,
+    WaveData,
     infer_prior_series,
+    latest_wave_variables,
+    older_trend_tables,
     read_glossary_text,
+    read_wave_data,
     suggested_output_path,
+    table_latest_series,
+    tables_section,
+    update_job_trend_tables,
     update_trend_tables,
+    wave_evidence,
     write_glossary_text,
 )
 from trend_table_updater_gui import _dialog_initial_directory
@@ -122,6 +132,24 @@ TTT^9947
  Democrat^TIMESERIES (2) AND PID (1-3)^6,NS
  Republican^TIMESERIES (2) AND PID (5-7)^6,NS
  Independent^TIMESERIES (2) AND PID (4,8)^6,NS
+"""
+
+
+DESCRIBES_TABLE = """TTREND^9579
+ OV,OI2,O%,BR,RV,S2,P0,SA,SP
+ Trend Table - Describes - Shares your values
+ TOTAL ANSWERING^TN^1
+ MAY 2024^TIMESERIES (1)^NS,DV
+ Well^TIMESERIES (1) AND 3787_Q18A (1-2)^1,NS
+ Not well^ TIMESERIES (1) AND 3787_Q18A (3)^1,NS
+  ^ ^NS,DV
+ FEBRUARY 2026^TIMESERIES (5)^NS,DV
+ Well^TIMESERIES (5) AND 3787_Q18A (1-2)^5,NS
+ Not well^ TIMESERIES (5) AND 3787_Q18A (3)^5,NS
+  ^ ^NS,DV
+ NET CHANGE^ ^NS,DV
+ Well^CALC V6 - V2^NS
+ Not well^CALC V7 - V3^NS
 """
 
 
@@ -399,6 +427,120 @@ class TrendTableUpdaterCoreTests(unittest.TestCase):
         restored, encoding = read_glossary_text(source)
         self.assertEqual(restored, ACTIVE_TABLE)
         self.assertEqual(encoding, "utf-8-sig")
+
+    @staticmethod
+    def _mentioned() -> str:
+        # Not a trend table: "Trend Table - " is in a row, not in its title.
+        return ACTIVE_TABLE.replace("TTREND2^9001", "TQ5^9010").replace(
+            " Trend Table - Example Approval\n", " Q5. Approval\n Trend Table - mentioned^ ^NS,DV\n")
+
+    def _job(self) -> str:
+        describes = DESCRIBES_TABLE
+        mentioned = self._mentioned()
+        not_asked = describes.replace("9579", "9180").replace("3787_Q18A", "3787_Q18B").replace(
+            "Shares your values", "Fights for people like you")
+        unknown = describes.replace("9579", "9182").replace("3787_Q18A", "ALLOC").replace(
+            "Shares your values", "Sides with special interests")
+        return (
+            "[VERSION]\n 26.0\n[GLOSSARY]\n" + ACTIVE_TABLE.replace("9001", "9100")
+            + "[TABLES]\n" + ACTIVE_TABLE + ACTIVE_TABLE.replace("9001", "9002") + mentioned
+            + describes + not_asked + unknown
+            + "[BANNERS]\n Trend Table - not a table^TIMESERIES (10)^NS,DV\n"
+        )
+
+    def _wave_data(self) -> WaveData:
+        return WaveData(
+            newest_series=11,
+            columns=frozenset({"timeseries", "q1", "3787_q18a", "3787_q18b"}),
+            answered={10: frozenset({"timeseries", "q1", "3787_q18b"}),
+                      11: frozenset({"timeseries", "q1", "3787_q18a"})},
+        )
+
+    DESCRIBES_A = "Trend Table - Describes - Shares your values"
+
+    def test_job_update_touches_only_trend_titled_tables_in_tables_section(self) -> None:
+        job = self._job()
+        result = update_job_trend_tables(job, new_series=11, new_label="Oct 27-29", add_older={self.DESCRIBES_A})
+        start, end = tables_section(result.text)
+        self.assertEqual(result.text[:start], job[: tables_section(job)[0]])  # [GLOSSARY] untouched
+        self.assertEqual(result.text[end:], job[tables_section(job)[1]:])  # [BANNERS] untouched
+        tables = result.text[start:end]
+        self.assertEqual(result.prior_series, 10)
+        self.assertEqual(tables.count(" OCT 27-29^TIMESERIES (11)^NS,DV"), 3)
+        self.assertIn(" Approve^CALC V10 - V6^NS", tables)
+        self.assertIn(self._mentioned(), tables)  # "Trend Table - " outside the title: left as it was
+        self.assertEqual(tables.count(" Approve^TIMESERIES (11) AND Q1(1-2)^9,NS"), 2)
+        # A chosen older table gets the wave after its own last wave.
+        self.assertIn(" Well^TIMESERIES (11) AND 3787_Q18A (1-2)^9,NS", tables)
+        self.assertIn(" Well^CALC V10 - V6^NS", tables)
+        self.assertIn(" Not well^CALC V11 - V7^NS", tables)
+        self.assertTrue(any("added after wave 5" in line for line in result.updated))
+        self.assertEqual(len(result.updated), 3)
+        skipped = "\n".join(result.skipped)
+        self.assertIn("Fights for people like you (ends at wave 5; not chosen)", skipped)
+        self.assertIn("Sides with special interests (ends at wave 5; not chosen)", skipped)
+        self.assertNotIn("Q5. Approval", skipped)
+
+        again = update_job_trend_tables(result.text, new_series=11, new_label="OCT 27-29", add_older={self.DESCRIBES_A})
+        self.assertFalse(again.changed)
+        self.assertEqual(again.text, result.text)
+        self.assertIn("already has wave 11", "\n".join(again.skipped))
+
+        none_chosen = update_job_trend_tables(job, new_series=11, new_label="OCT 27-29")
+        self.assertEqual(len(none_chosen.updated), 2)  # only the tables at the job's latest wave
+
+        with self.assertRaisesRegex(ValueError, "already reach wave 10"):
+            update_job_trend_tables(job, new_series=9, new_label="X")
+
+    def test_older_tables_are_suggested_from_the_merge_mapping_then_the_data(self) -> None:
+        record = self._tmpdir() / "merge_1.json"
+        record.write_text(json.dumps({"column_mappings": [
+            {"primary_col": "q18", "secondary_col": "3787_q18a", "method": "manual", "manual_confirmed": True},
+            {"primary_col": "3787_q18b", "secondary_col": "3787_q18b", "method": "timeseries_extra"},
+        ]}), encoding="utf-8")
+        mapping = MergeMapping.read(record)
+        # 3787_Q18B was answered in wave 10 only; the mapping says carried over either way.
+        older = older_trend_tables(
+            self._job(), new_series=11, evidence=wave_evidence(mapping, self._wave_data(), 11),
+        )
+        by_title = {table.title: table for table in older}
+        self.assertEqual(set(by_title), {
+            self.DESCRIBES_A, "Trend Table - Describes - Fights for people like you",
+            "Trend Table - Describes - Sides with special interests",
+        })
+        shares = by_title[self.DESCRIBES_A]
+        self.assertTrue(shares.suggested)
+        self.assertEqual(shares.last_series, 5)
+        self.assertEqual(shares.evidence, ("3787_Q18A: mapped this wave from this wave's q18 (confirmed)",))
+        fights = by_title["Trend Table - Describes - Fights for people like you"]
+        self.assertFalse(fights.suggested)
+        self.assertIn("carried over", fights.evidence[0])
+        sides = by_title["Trend Table - Describes - Sides with special interests"]
+        self.assertFalse(sides.suggested)
+        self.assertIn("can't tell", sides.evidence[0])
+
+        # Without a merge record the data decides: 3787_Q18A answered in wave 11.
+        no_record = {t.title: t for t in older_trend_tables(
+            self._job(), new_series=11, evidence=wave_evidence(None, self._wave_data(), 11))}
+        self.assertTrue(no_record[self.DESCRIBES_A].suggested)
+        self.assertIn("answered in this wave's data", no_record[self.DESCRIBES_A].evidence[0])
+        self.assertFalse(no_record["Trend Table - Describes - Fights for people like you"].suggested)
+
+    def test_variables_of_the_latest_wave(self) -> None:
+        self.assertEqual(latest_wave_variables(DESCRIBES_TABLE), {"3787_Q18A"})
+        self.assertEqual(table_latest_series(DESCRIBES_TABLE), 5)
+        self.assertEqual(table_latest_series(ACTIVE_TABLE), 10)
+        self.assertEqual(table_latest_series(FILTERED_SUBGROUP_TABLE), 11)
+
+    def test_wave_data_reads_the_newest_wave_and_answered_columns(self) -> None:
+        data = self._tmpdir() / "NPA9999ts.csv"
+        data.write_text("Survnum,Timeseries,Q1,Q18B\n1,10,1,2\n2,11,2,\n3,11,1, \n", encoding="utf-8")
+        waves = read_wave_data(data)
+        self.assertEqual(waves.newest_series, 11)
+        self.assertTrue(waves.asked(11)({"Q1"}))
+        self.assertFalse(waves.asked(11)({"Q1", "Q18B"}))
+        self.assertTrue(waves.asked(10)({"q18b"}))
+        self.assertIsNone(waves.asked(11)({"ALLOCATED"}))
 
     def test_plain_utf8_round_trip_does_not_add_a_byte_order_mark(self) -> None:
         source = self._tmpdir() / "Plain Trends.txt"

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from survey_launcher_core import (
     APP_ROOT,
@@ -28,13 +28,16 @@ from survey_launcher_core import (
     load_launcher_settings,
     normalize_survey_id,
     plan_table_gen,
+    plan_trend_tables,
     record_tool_launch,
     remember_project,
     resolve_tool_entry,
     run_prelim_qc,
     run_project_startup,
     run_table_gen,
+    run_trend_tables,
     save_launcher_settings,
+    trend_table_choices,
     stale_packaged_apps,
     launch_tool,
     test_output_dir,
@@ -86,6 +89,7 @@ ACTION_BUTTON_LABELS = {
     "project_startup": "Run Startup",
     "prelim_qc": "Run QC",
     "table_gen": "Run Table Gen",
+    "trend_tables": "Update Trends",
 }
 
 
@@ -536,6 +540,9 @@ class SurveyLauncherApp:
         if tool.internal_action == "table_gen":
             self.run_table_gen(context, tool)
             return
+        if tool.internal_action == "trend_tables":
+            self.run_trend_tables(context)
+            return
         if tool.key == "table_merger" and not self.test_run_var.get():
             self._seed_first_merge(context)
         try:
@@ -668,6 +675,115 @@ class SurveyLauncherApp:
             open_path(report_path)
         except Exception:
             pass
+
+    def run_trend_tables(self, context: ProjectContext) -> None:
+        """Add the merged data's newest wave to the job's "Trend Table - " tables
+        (Job\\NPA####.job, backed up first), then list what changed."""
+        test_run = bool(self.test_run_var.get())
+        try:
+            run = plan_trend_tables(context, test_run=test_run, app_root=self.app_root)
+        except Exception as exc:
+            messagebox.showerror("Trend tables", str(exc))
+            return
+        label = simpledialog.askstring(
+            "Trend tables",
+            f"Label for wave {run.new_series} (as it heads the wave in each table, e.g. OCT 20-22):\n\n"
+            f"Close {run.source.name} in WinCross first: saving it there afterwards would undo this.",
+            parent=self.root,
+        )
+        if label is None or not label.strip():
+            return
+        try:
+            older = trend_table_choices(run, app_root=self.app_root)
+        except Exception as exc:
+            messagebox.showerror("Trend tables", str(exc))
+            return
+        add_older: set[str] = set()
+        if older:
+            chosen = self._choose_older_trend_tables(run, older)
+            if chosen is None:
+                return
+            add_older = chosen
+        try:
+            result, backup = run_trend_tables(context, run, label, add_older=add_older, app_root=self.app_root)
+        except Exception as exc:
+            self.status_var.set("Trend tables not updated")
+            messagebox.showerror("Trend tables", f"The job was not changed:\n{exc}")
+            return
+        self._refresh_steps()
+        for line in result.updated:
+            self.log(f"Trend tables: {line}")
+        for line in result.skipped:
+            self.log(f"Trend tables skipped: {line}")
+        if not result.changed:
+            self.status_var.set("Trend tables: nothing to add")
+            self._result_dialog(
+                "Trend tables",
+                f"No trend table needed wave {run.new_series}; {run.source.name} was not changed.\n\n"
+                + "\n".join(result.skipped[:15]),
+                [("Open Job Folder", lambda: open_path(run.output.parent))],
+            )
+            return
+        self.status_var.set(f"Trend tables: wave {run.new_series} added to {len(result.updated)} table(s)")
+        self.log(f"Trend tables saved to {run.output}" + (f"; backup {backup}" if backup else ""))
+        skipped = "\n".join(f"  {line}" for line in result.skipped[:12])
+        more = f"\n  ... and {len(result.skipped) - 12} more (see the log)" if len(result.skipped) > 12 else ""
+        message = (
+            f"Added wave {run.new_series} ({result.new_label}) to {len(result.updated)} trend table(s) in "
+            f"{run.output.name}.\nNew wave from {run.data.name}."
+            + (f"\nBackup: {backup.name} in Job\\{backup.parent.name}" if backup else "")
+            + (f"\n\nLeft as they were ({len(result.skipped)}):\n{skipped}{more}" if result.skipped else "")
+        )
+        buttons = [("Open Job Folder", lambda: open_path(run.output.parent))]
+        if backup is not None:
+            buttons.append(("Open Backups", lambda: open_path(backup.parent)))
+        self._result_dialog("Trend tables", message, buttons)
+
+    def _choose_older_trend_tables(self, run, older) -> set[str] | None:
+        """A checklist of the trend tables that end before the job's latest wave:
+        ticked when the merge mapped (or the data answered) their questions this
+        wave. Returns the ticked titles, or None if cancelled."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Trend tables: older tables")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill=tk.BOTH, expand=True)
+        source = (f"the merge mapping ({run.merge_record.name})" if run.merge_record is not None
+                  else f"{run.data.name} (no merge record found)")
+        tk.Label(
+            frame, justify=tk.LEFT, anchor="w", wraplength=620, background=brand.BACKGROUND, foreground=brand.INK,
+            font=(brand.FONT, 9),
+            text=(f"These trend tables end before the job's latest wave. Tick the ones to add wave "
+                  f"{run.new_series} to (after their own last wave). Ticks come from {source}: "
+                  "ticked when every question the table reads was mapped this wave."),
+        ).pack(fill=tk.X, pady=(0, 10))
+        rows = ttk.Frame(frame)
+        rows.pack(fill=tk.BOTH, expand=True)
+        ticks: dict[str, tk.BooleanVar] = {}
+        for table in older:
+            var = tk.BooleanVar(value=table.suggested)
+            ticks[table.title] = var
+            ttk.Checkbutton(rows, variable=var,
+                            text=f"{table.title}  (ends at wave {table.last_series})").pack(anchor="w")
+            tk.Label(rows, text="\n".join(table.evidence), justify=tk.LEFT, anchor="w",
+                     background=brand.BACKGROUND, foreground="#6b7280",
+                     font=(brand.FONT, 8)).pack(anchor="w", padx=(24, 0), pady=(0, 6))
+        chosen: dict[str, set[str] | None] = {"titles": None}
+
+        def apply() -> None:
+            chosen["titles"] = {title for title, var in ticks.items() if var.get()}
+            dialog.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X, pady=(10, 0))
+        ttk.Button(buttons, text="Update Trends", style="Accent.TButton", command=apply).pack(side=tk.LEFT)
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side=tk.RIGHT)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.lift()
+        dialog.focus_set()
+        self.root.wait_window(dialog)
+        return chosen["titles"]
 
     TABLE_GEN_POLL_MS = 300
 

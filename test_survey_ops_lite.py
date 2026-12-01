@@ -845,7 +845,7 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(work_dir, data)
         self.assertFalse((data / "Partial" / "OEs").exists())
 
-    def test_trend_updater_uses_table_gen_without_creating_it(self) -> None:
+    def test_trend_updater_works_in_job_without_creating_it(self) -> None:
         root = self._case_dir() / "NPA9991 Project"
         root.mkdir()
         context = core.ProjectContext.from_values("NPA9991", root)
@@ -855,7 +855,96 @@ class SurveyLauncherTests(unittest.TestCase):
             context.ensure_work_dir(tool)
 
         core.run_project_startup(context)
-        self.assertEqual(context.ensure_work_dir(tool), root / "Job" / "Table Gen")
+        self.assertEqual(context.ensure_work_dir(tool), root / "Job")
+        self.assertEqual(tool.internal_action, "trend_tables")
+
+    def _trend_job(self) -> tuple[core.ProjectContext, Path, Path]:
+        root = self._case_dir() / "NPA9984 Track"
+        job = root / "Job" / "NPA9984.job"
+        job.parent.mkdir(parents=True)
+        table = (
+            "TTREND^5073\r\n OV,OI2,FU,O%,BR,RV,S2,P0,SA,SP\r\n Trend Table - Approval\r\n TOTAL ANSWERING^TN^1\r\n"
+            " SEP 2026^TIMESERIES (1)^NS,DV\r\n Approve^TIMESERIES (1) AND Q1 (1-2)^1,NS\r\n"
+            " Disapprove^TIMESERIES (1) AND Q1 (3-4)^1,NS\r\n  ^ ^NS,DV\r\n"
+            " OCT 2026^TIMESERIES (2)^NS,DV\r\n Approve^TIMESERIES (2) AND Q1 (1-2)^5,NS\r\n"
+            " Disapprove^TIMESERIES (2) AND Q1 (3-4)^5,NS\r\n  ^ ^NS,DV\r\n NET CHANGE^ ^NS,DV\r\n"
+            " Approve^CALC V6 - V2^NS\r\n Disapprove^CALC V7 - V3^NS\r\n"
+        )
+        older = (  # a question last trended in wave 1
+            "TTREND^5074\r\n OV,OI2,FU,O%,BR,RV,S2,P0,SA,SP\r\n Trend Table - Old Question\r\n TOTAL ANSWERING^TN^1\r\n"
+            " SEP 2026^TIMESERIES (1)^NS,DV\r\n Yes^TIMESERIES (1) AND Q2 (1)^1,NS\r\n No^TIMESERIES (1) AND Q2 (2)^1,NS\r\n"
+        )
+        job.write_bytes(("[VERSION]\r\n 26.0\r\n[TABLES]\r\n" + table + older + "[BANNERS]\r\n OV\r\n").encode("cp1252"))
+        data = root / "Data" / "NPA9984ts.csv"
+        self._write_csv(data, [["Survnum", "Timeseries", "Q1", "Q2"], ["1", "2", "1", ""], ["2", "3", "4", ""]])
+        return core.ProjectContext.from_values("9984", root), job, data
+
+    def test_older_trend_tables_are_suggested_from_the_merge_mapping(self) -> None:
+        context, job, _data = self._trend_job()
+        run = core.plan_trend_tables(context)
+        self.assertIsNone(run.merge_record)
+        # No merge record: the data decides, and Q2 has no answers in wave 3.
+        [older] = core.trend_table_choices(run)
+        self.assertEqual((older.title, older.last_series, older.suggested),
+                         ("Trend Table - Old Question", 1, False))
+
+        record = context.project_root / "Data" / "Merge" / "merge_runs" / "merge_20261201T000000Z.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"column_mappings": [
+            {"primary_col": "q7", "secondary_col": "q2", "method": "manual", "manual_confirmed": True},
+        ]}), encoding="utf-8")
+        run = core.plan_trend_tables(context)
+        self.assertEqual(run.merge_record, record)
+        [older] = core.trend_table_choices(run)
+        self.assertTrue(older.suggested)
+        self.assertEqual(older.evidence, ("Q2: mapped this wave from this wave's q7 (confirmed)",))
+
+        result, _backup = core.run_trend_tables(context, run, "NOV 3-5", add_older={older.title})
+        self.assertEqual(len(result.updated), 2)
+        self.assertIn(b" NOV 3-5^TIMESERIES (3)^NS,DV\r\n Yes^TIMESERIES (3) AND Q2 (1)^", job.read_bytes())
+
+    def test_trend_tables_add_the_merged_datas_new_wave_to_the_job(self) -> None:
+        import project_status
+
+        context, job, data = self._trend_job()
+        original = job.read_bytes()
+        status = {item.key: item for item in project_status.project_status(context)}
+        self.assertEqual(status["trend_table_updater"].state, project_status.TODO)
+        self.assertIn("has wave 3", status["trend_table_updater"].summary)
+
+        run = core.plan_trend_tables(context)
+        self.assertEqual((run.source, run.output, run.data, run.new_series), (job, job, data, 3))
+        result, backup = core.run_trend_tables(context, run, "nov 3-5")
+
+        self.assertEqual(len(result.updated), 1)
+        self.assertEqual(backup.parent, job.parent / "Backups")
+        self.assertTrue(backup.name.startswith("NPA9984(TrendBackup "))
+        self.assertEqual(backup.read_bytes(), original)
+        updated = job.read_bytes()
+        self.assertIn(b" NOV 3-5^TIMESERIES (3)^NS,DV\r\n Approve^TIMESERIES (3) AND Q1 (1-2)^9,NS\r\n", updated)
+        self.assertIn(b" Approve^CALC V10 - V6^NS\r\n", updated)
+        self.assertTrue(updated.endswith(b"[BANNERS]\r\n OV\r\n"))
+        status = {item.key: item for item in project_status.project_status(context)}
+        self.assertEqual(status["trend_table_updater"].state, project_status.DONE)
+
+        again, second_backup = core.run_trend_tables(context, core.plan_trend_tables(context), "NOV 3-5")
+        self.assertFalse(again.changed)
+        self.assertIsNone(second_backup)
+        self.assertEqual(job.read_bytes(), updated)
+
+    def test_test_run_trend_tables_write_to_platform_test_and_leave_the_job(self) -> None:
+        context, job, _data = self._trend_job()
+        original = job.read_bytes()
+        run = core.plan_trend_tables(context, test_run=True)
+        test_job = context.project_root / "PlatformTest" / "Job" / "NPA9984.job"
+        self.assertEqual((run.source, run.output, run.backup_dir), (job, test_job, None))
+        result, backup = core.run_trend_tables(context, run, "NOV 3-5")
+        self.assertTrue(result.changed)
+        self.assertIsNone(backup)
+        self.assertEqual(job.read_bytes(), original)
+        self.assertIn(b"NOV 3-5^TIMESERIES (3)", test_job.read_bytes())
+        self.assertEqual(core.plan_trend_tables(context, test_run=True).source, test_job)
+        self.assertFalse((job.parent / "Backups").exists())
 
     def test_open_end_coder_command_passes_project_context(self) -> None:
         case = self._case_dir()

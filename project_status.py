@@ -22,6 +22,8 @@ from survey_launcher_core import (
     find_prior_job,
     inspect_project_startup,
     is_final_questionnaire_name,
+    job_file,
+    merged_data_file,
     resolve_relative_directory,
 )
 
@@ -251,6 +253,52 @@ def qc_status(context: ProjectContext) -> StatusItem:
     return StatusItem("qc", "Preliminary QC", state, f"{_when(issues_csv)}: {found}", report, "prelim_qc")
 
 
+_WAVE_CACHE: dict[Path, tuple[float, int]] = {}
+
+
+def _newest_wave(data: Path) -> int:
+    """The merged data's newest TIMESERIES, re-read only when the file changes."""
+    stamp = _mtime(data)
+    cached = _WAVE_CACHE.get(data)
+    if cached is None or cached[0] != stamp:
+        cached = (stamp, _trend_core().read_wave_data(data).newest_series)
+        _WAVE_CACHE[data] = cached
+    return cached[1]
+
+
+def _trend_core():
+    import sys
+
+    folder = str(Path(__file__).resolve().parent / "pipelines" / "trend_table_updater")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import trend_table_updater_core
+
+    return trend_table_updater_core
+
+
+def trend_tables_status(context: ProjectContext) -> StatusItem:
+    """Whether the job's "Trend Table - " tables have the merged data's newest wave."""
+    key, label, tool = "trend_table_updater", "Trend tables", "trend_table_updater"
+    job = job_file(context)
+    if job is None:
+        return StatusItem(key, label, INFO, f"Job\\{context.survey_id}.job not saved yet", None, tool)
+    trend = _trend_core()
+    text, _encoding = trend.read_glossary_text(job)
+    in_job = trend.job_trend_series(text)
+    if in_job is None:
+        return StatusItem(key, label, INFO, f"No \"Trend Table - \" tables in {job.name}", job, tool)
+    data = merged_data_file(context)
+    if data is None:
+        return StatusItem(key, label, INFO, f"{job.name} trend tables end at wave {in_job}; no merged data yet",
+                          job, tool)
+    newest = _newest_wave(data)
+    if newest > in_job:
+        return StatusItem(key, label, TODO,
+                          f"{data.name} has wave {newest}; {job.name} trend tables end at wave {in_job}", job, tool)
+    return StatusItem(key, label, DONE, f"Trend tables include wave {in_job} ({job.name} {_when(job)})", job, tool)
+
+
 def deliverables_status(context: ProjectContext) -> StatusItem:
     kinds = ("Results", "Tab", "Cover")
     found = []
@@ -279,6 +327,7 @@ STATUS_READERS = (
     merge_status,
     open_end_status,
     qc_status,
+    trend_tables_status,
     deliverables_status,
 )
 

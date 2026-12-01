@@ -13,7 +13,7 @@ Processing logic remains inside each specialist application or pipeline module.
 | Open-End Coder | OE app (drafts first code lists through **Prepare Claude Review**) | `Data\Partial\Open Ends` or `Data\Partial\OEs` (created on launch) |
 | Sample Quota Checker | Quota app | `Data` |
 | Sample Weighting | Weighting app (`pipelines\weighting\weighting_gui.py`) | `Data` |
-| Trend Table Updater | Trend app | `Job\Table Gen` |
+| Trend Table Updater | launcher action (**Update Trends**): adds the merged data's newest wave to the "Trend Table - " tables in `Job\NPA####.job`, see [Trend tables](#trend-tables). The Trend Table Updater window still works on its own for glossary text. | `Job` |
 | Auto Results | Auto Results app | `Data\Partial\Results` or `Data` |
 | Preliminary QC | launcher action over `pipelines\qc_checker\prelim_qc.py`; report in `Job\QC\<timestamp>` | `Job` |
 | TOMAS (hidden unless turned on, see below) | TOMAS app | `Qst\Spanish Ver` |
@@ -59,6 +59,40 @@ touching its live folders. While it is on (it is remembered between sessions):
 TOMAS does not follow the switch yet. Project Startup always writes to the
 project as usual.
 
+## Trend tables
+
+**Update Trends** (the Trend tables step) adds this wave to the job's trend
+tables, in `Job\NPA####.job` itself:
+
+- Only tables in the job's `[TABLES]` section whose title (the line after the
+  banner line) starts with `Trend Table - ` are read or changed. Every other
+  table, and the rest of the job, is written back byte for byte.
+- The new wave's number is the newest TIMESERIES in the merged data
+  (`Data\NPA####ts*.csv`), so run the trend merge first. A box asks for the
+  wave's label (as it heads the wave in each table, e.g. `OCT 27-29`).
+- A table ending at the newest wave any trend table reaches gets the new wave: its
+  rows copied from the last wave with positions and `NET CHANGE` formulas
+  recalculated (as the Trend Table Updater window always did).
+- Tables ending at an earlier wave (a question not asked every wave) are listed
+  in a checklist before anything is written; a ticked one gets the new wave
+  after its own last wave. Each shows why it is ticked or not, from the trend
+  merge's record (`Data\Merge\merge_runs\merge_*.json`, a test run's own merge
+  first): ticked when every variable its last wave reads was mapped from one of
+  this wave's questions (e.g. `Q3: mapped this wave from this wave's q4
+  (confirmed)`), unticked when the merge only carried the column over. A
+  variable the mapping does not list is checked in the merged data (answered
+  this wave or not); one in neither (e.g. defined in WinCross) is "can't tell"
+  and unticked. Untick or tick, then Update Trends; Cancel changes nothing.
+- `[YYYY]` archive tables are skipped. A table that already has the wave is
+  left alone, so running again changes nothing.
+- Before saving, the job is copied to `Job\Backups\NPA####(TrendBackup
+  MM-DD-YYYY_HHMMSS).job`, beside WinCross's own AutoBackups. A popup lists
+  the tables changed and those left as they were (also in the Activity log).
+- Close the job in WinCross first: saving it there afterwards writes its old
+  copy back over the update.
+- In a test run the updated job goes to `PlatformTest\Job\NPA####.job` (a
+  second test run builds on it); the live job and Backups are not touched.
+
 ## Folders the apps remember
 
 Apps opened from the launcher remember, per project and per app, the folder you
@@ -95,7 +129,7 @@ Open Tool, Run QC, or Open for a check-only step) or double-click the row.
 Each step's status is read from the project's files, so nothing is ticked by
 hand and it cannot drift out of date. Lines are Done, To do, Check (an input
 changed after the step ran), or `-` (not used in this project); a step with no
-status check (Quota check, Weighting, Trend tables, Auto Results) shows where
+status check (Quota check, Weighting, Auto Results) shows where
 its app opens. "Next:" names the first Check, else the first To do, and that
 row is in bold.
 
@@ -108,6 +142,7 @@ row is in bold.
 | Merge (trend) | `Data\Merge\merge_runs`, `Data\NPA####ts*.csv`, carry-over review file | current data delivered after the last merge |
 | Open ends | `*.oe_session.sqlite` under `Data` (read-only): latest-wave coded / total | |
 | Preliminary QC | newest `Job\QC\*\prelim_qc_issues.csv` | data or job changed after the QC, or critical issues |
+| Trend tables | the newest TIMESERIES in `Data\NPA####ts*.csv` vs. the newest wave the "Trend Table - " tables in `Job\NPA####.job` reach | To do while the data has a newer wave |
 | Final deliverables | `Results`, `Tab`, `Cover` DOCX in the project folder | |
 
 Running the **Data** step (Add Data) opens an "Add data files" window
@@ -347,7 +382,7 @@ Other tools reuse existing archive conventions when present:
   `Survnum` (or another confirmed unique key), and exports a new
   `*.OE-coded.csv` without modifying the imported datafile.
 - Table Merger and Quota Checker use `Data` as their working location.
-- Trend Table Updater uses `Job\Table Gen`.
+- Trend tables update `Job\NPA####.job` (see [Trend tables](#trend-tables)).
 - TOMAS uses `Qst\Spanish Ver`.
 
 Every launched tool receives the survey ID, project root, and selected work

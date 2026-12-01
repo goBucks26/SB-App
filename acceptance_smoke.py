@@ -244,7 +244,7 @@ def _launcher_contract(context: launcher.ProjectContext, run_dir: Path) -> StepO
         "open_end_coder": context.project_root / "Data" / "Partial" / "OEs",
         "quota_checker": context.project_root / "Data",
         "weighting": context.project_root / "Data",
-        "trend_table_updater": context.project_root / "Job" / "Table Gen",
+        "trend_table_updater": context.project_root / "Job",
         "auto_results": context.project_root / "Data" / "Partial" / "Results",
         "tomas": context.project_root / "Qst" / "Spanish Ver",
         "dashboard": context.project_root,
