@@ -189,6 +189,7 @@ class SurveyLauncherApp:
         self.tools: tuple[ToolSpec, ...] = ()
         self.test_run_var = tk.BooleanVar(value=bool(self.settings.get("test_run", False)))
         self.test_run_note_var = tk.StringVar(value="")
+        self.clear_oe_codes_var = tk.BooleanVar(value=bool(self.settings.get("clear_oe_codes", False)))
         self.running_tools: list[tuple[str, Any]] = []  # (label, process) opened from here and still open
         self._watch_job: str | None = None
 
@@ -237,6 +238,11 @@ class SurveyLauncherApp:
         ).grid(row=3, column=0, sticky="w", pady=(4, 0))
         self.test_run_label = tk.Label(project, textvariable=self.test_run_note_var, anchor="w")
         self.test_run_label.grid(row=3, column=1, columnspan=3, sticky="ew", pady=(4, 0))
+        ttk.Checkbutton(
+            project, text="Clear input OE codes", variable=self.clear_oe_codes_var, command=self._clear_oe_codes_changed,
+        ).grid(row=4, column=0, sticky="w", pady=(2, 0))
+        tk.Label(project, text="On: Add Data blanks the open-end code columns (c##_1-3) in the day's data CSV",
+                 anchor="w", fg="#555555").grid(row=4, column=1, columnspan=3, sticky="ew", pady=(2, 0))
         project.columnconfigure(2, weight=1)
 
         # One list of the job's steps, by phase: each row shows where the step
@@ -300,6 +306,12 @@ class SurveyLauncherApp:
         self._update_test_run_note()
         self.log("Test run on: app outputs go to the project's test folder." if self.test_run_var.get()
                  else "Test run off: apps use their usual output folders.")
+
+    def _clear_oe_codes_changed(self) -> None:
+        self.settings["clear_oe_codes"] = bool(self.clear_oe_codes_var.get())
+        save_launcher_settings(self.settings, self.settings_path)
+        self.log("Clear input OE codes on: Add Data blanks the open-end code columns in the day's data."
+                 if self.clear_oe_codes_var.get() else "Clear input OE codes off: the day's data keeps its codes.")
 
     def _update_test_run_note(self) -> None:
         """Explain where outputs go; the line turns amber while test runs are on."""
@@ -529,7 +541,8 @@ class SurveyLauncherApp:
         context = self._require_context()
         if context is None:
             return
-        dialog = DataIntakeDialog(self.root, context, log=self.log)
+        dialog = DataIntakeDialog(self.root, context, log=self.log,
+                                  clear_oe_codes=bool(self.clear_oe_codes_var.get()))
         self.root.wait_window(dialog)
         self._refresh_steps()
 

@@ -197,6 +197,47 @@ def unzip_data(
     return result
 
 
+def clear_open_end_codes(path: Path) -> tuple[list[str], int]:
+    """Blank the open-end code columns in a data CSV: c##_1-3 beside an open end's
+    q## text column (the Open-End Coder's own rule), so the job's coding starts
+    from empty codes. The verbatims and every other column are left as they are.
+    Returns (code columns, cells cleared); the file is rewritten only when a cell
+    was cleared, in its own encoding and line endings."""
+    import csv
+    import io
+
+    if str(Path(__file__).resolve().parent / "pipelines" / "open_end_coder") not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "pipelines" / "open_end_coder"))
+    from oe_record_coder_core import detect_open_end_questions
+
+    raw = path.read_bytes()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    for encoding in ("utf-8-sig" if bom else "utf-8", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    newline = "\r\n" if b"\r\n" in raw[:65536] else "\n"
+    rows = list(csv.reader(io.StringIO(text, newline="")))
+    if not rows:
+        return [], 0
+    header = rows[0]
+    columns = [column for spec in detect_open_end_questions(header) for column in spec.companion_columns]
+    indexes = [header.index(column) for column in columns]
+    cleared = 0
+    for row in rows[1:]:
+        for index in indexes:
+            if index < len(row) and row[index].strip():
+                row[index] = ""
+                cleared += 1
+    if cleared:
+        out = io.StringIO()
+        csv.writer(out, lineterminator=newline).writerows(rows)
+        path.write_bytes(out.getvalue().encode(encoding))
+    return columns, cleared
+
+
 def check_source(target: IntakeTarget, source: Path) -> str | None:
     """Reason the file can't go in this box, or None."""
     if not source.is_file():
@@ -378,13 +419,16 @@ def enable_file_drop(widget: tk.Widget, on_drop: Callable[[list[Path]], None]) -
 
 
 class DataIntakeDialog(tk.Toplevel):
-    def __init__(self, parent: tk.Misc, context: ProjectContext, log: Callable[[str], None] | None = None):
+    def __init__(self, parent: tk.Misc, context: ProjectContext, log: Callable[[str], None] | None = None,
+                 clear_oe_codes: bool = False):
         super().__init__(parent)
         self.title(f"Add data files - {context.survey_id}")
         self.transient(parent)
         self.resizable(False, False)
         self.context = context
         self.log = log or (lambda _message: None)
+        # The launcher's "Clear input OE codes": blank the day's open-end codes on unzip.
+        self.clear_oe_codes = clear_oe_codes
         self.chosen: dict[str, Path | None] = {target.key: None for target in TARGETS}
         self.labels: dict[str, tk.StringVar] = {}
 
@@ -558,6 +602,18 @@ class DataIntakeDialog(tk.Toplevel):
         if result.renamed:
             summary += ": " + ", ".join(path.name for _original, path in result.renamed)
         new_data = next((p for _o, p in result.renamed if p.name == f"{self.context.survey_id}.csv"), None)
+        if new_data is not None and self.clear_oe_codes:
+            # Before the trend merge reruns, so the merged data has empty codes too.
+            try:
+                columns, cleared = clear_open_end_codes(new_data)
+            except Exception as exc:
+                self.log(f"Data zip: could not clear the open-end codes in {new_data.name}: {exc}")
+                summary += f"\nOpen-end codes NOT cleared: {exc}"
+            else:
+                shown = f"{columns[0]}...{columns[-1]}" if len(columns) > 1 else ", ".join(columns) or "none found"
+                self.log(f"Data zip: cleared {cleared} open-end code(s) in {new_data.name} ({len(columns)} "
+                         f"code column(s): {shown})")
+                summary += f"\nCleared {cleared} open-end code(s) in {len(columns)} code column(s)"
         if new_data is not None:
             from merge_autorun import latest_merge_run, merge_folder, seed_first_merge
 

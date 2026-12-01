@@ -226,6 +226,13 @@ Browse, then Add Files. Files are copied, never moved.
   are renamed and the log says so. A different file already in `Data` with the
   same name is only replaced after asking. The copied zip is then removed from
   `Data` (the original is untouched); a zip that cannot be read is left there.
+- **Clear input OE codes** (a checkbox under Test run in the launcher's Survey
+  box, remembered between sessions): when on, the new `NPA####.csv` has its
+  open-end code columns blanked right after unzipping, before the trend merge
+  reruns. Code columns are the Open-End Coder's: `c##_1`-`c##_3` (or
+  `####_c##_1`-`3`) beside an open end's `q##` text column; the verbatims and
+  every other column stay as they are, and the file keeps its encoding and line
+  endings. The log says how many codes were cleared.
 - **Trend merge**: when the zip updates `Data\NPA####.csv` and the Table
   Merger has been run before (a `Data\Merge\merge_runs\merge_*.json` exists),
   the last merge is rerun automatically (`merge_autorun.py`). The new data is

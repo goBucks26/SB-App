@@ -312,6 +312,34 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(again, first_dest)
         self.assertEqual(data_intake.place_file(first, again), "identical")
 
+    def test_clear_input_oe_codes_blanks_only_open_end_code_columns(self) -> None:
+        import data_intake
+
+        data = self._case_dir() / "NPA9913.csv"
+        rows = [
+            "survnum,q14,c14_1,c14_2,c14_3,q15,c99_1,3787_q18,3787_c18_1",
+            '1,"Good, honest",5,11,,2,7,"Tough",4',
+            "2,Caf\xe9 owner,98,,,1,8,,",
+        ]
+        data.write_bytes(b"\xef\xbb\xbf" + "\r\n".join(rows).encode("utf-8") + b"\r\n")
+        columns, cleared = data_intake.clear_open_end_codes(data)
+        self.assertEqual(columns, ["c14_1", "c14_2", "c14_3", "3787_c18_1"])
+        self.assertEqual(cleared, 4)
+        raw = data.read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))  # its own encoding and line endings kept
+        self.assertEqual(raw[3:].decode("utf-8").split("\r\n"), [
+            "survnum,q14,c14_1,c14_2,c14_3,q15,c99_1,3787_q18,3787_c18_1",
+            '1,"Good, honest",,,,2,7,Tough,',  # c99_1 has no q99 open end: kept
+            "2,Caf\xe9 owner,,,,1,8,,",
+            "",
+        ])
+        self.assertEqual(data_intake.clear_open_end_codes(data), (columns, 0))  # nothing left to clear
+
+        windows = self._case_dir() / "NPA9914.csv"
+        windows.write_bytes("survnum,q14,c14_1\n1,Caf\xe9,5\n".encode("cp1252"))
+        self.assertEqual(data_intake.clear_open_end_codes(windows), (["c14_1"], 1))
+        self.assertEqual(windows.read_bytes(), "survnum,q14,c14_1\n1,Caf\xe9,\n".encode("cp1252"))
+
     def test_data_intake_unzips_and_renames_csv_and_codelist(self) -> None:
         import zipfile
 
