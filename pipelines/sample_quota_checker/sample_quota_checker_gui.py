@@ -100,6 +100,8 @@ class QuotaCheckerApp:
             found.append(sample.name)
         if found:
             self.summary_var.set(f"Found {' and '.join(found)} in Data. Check them, then Run Check.")
+
+    def _build_ui(self) -> None:
         brand.apply_theme(self.root)
         brand.set_app_icon(self.root, "quota_checker")
         brand.add_header(self.root, 'Sample Quota Checker', 'Check pulled sample against the quotas and minimums')

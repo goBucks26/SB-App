@@ -124,6 +124,47 @@ class SampleQuotaCheckerTests(unittest.TestCase):
         self.assertEqual(find_launch_inputs(data, "NPA9999")[1].name, "NPA9999PT.csv")  # by the job number, not ts
         self.assertEqual(find_launch_inputs(None, "NPA9999"), (None, None))
 
+    def test_window_builds_and_fills_its_inputs_from_the_launch(self) -> None:
+        import os
+        import shutil
+        import tkinter as tk
+        from unittest.mock import patch
+
+        from sample_quota_checker_gui import QuotaCheckerApp
+
+        project = THIS_DIR / ".tmp_tests" / "window_job"
+        shutil.rmtree(project, ignore_errors=True)
+        (project / "Data").mkdir(parents=True)
+        self.addCleanup(lambda: shutil.rmtree(project, ignore_errors=True))
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Quotas"
+        for col, value in enumerate(["Region", "Region Code", "Men", "Women", "Total"], start=1):
+            ws.cell(3, col).value = value
+        for col, value in enumerate(["North", 1, 2, 2, 4], start=1):
+            ws.cell(4, col).value = value
+        wb.save(project / "Data" / "NPA9998 Quotas.xlsx")
+        (project / "Data" / "NPA9998.csv").write_text("regioncode,gendergrp\n1,1\n1,2\n", encoding="utf-8")
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:  # no display
+            self.skipTest(str(exc))
+        root.withdraw()
+        try:
+            with patch.dict(os.environ, {"SURVEY_PLATFORM_PROJECT_ROOT": str(project),
+                                         "SURVEY_PLATFORM_SURVEY_ID": "NPA9998"}):
+                app = QuotaCheckerApp(root)
+                app._autodetect_inputs()
+            self.assertEqual(Path(app.quota_var.get()).name, "NPA9998 Quotas.xlsx")
+            self.assertEqual(Path(app.sample_var.get()).name, "NPA9998.csv")
+            self.assertEqual(len(app.quota_spec.base_quotas), 2)
+            self.assertIn("Found", app.summary_var.get())
+            app.run_check()
+            self.assertEqual(len(app.tree.get_children()), 2)
+        finally:
+            root.destroy()
+
     def test_sample_with_windows_encoded_text_is_read(self) -> None:
         from sample_quota_checker_core import read_sample
 
