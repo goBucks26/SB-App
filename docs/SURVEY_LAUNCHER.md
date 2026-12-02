@@ -491,8 +491,9 @@ Other tools reuse existing archive conventions when present:
   `Survnum` (or another confirmed unique key), and exports a new
   coded CSV without modifying the imported datafile: by default
   `Data\<data name>-OEcoded.csv` (`NPA3887.csv` -> `Data\NPA3887-OEcoded.csv`).
-  The other open-end outputs (WinCross table, audit, codebook) stay in
-  `Data\Partial\OEs`.
+  Export Codebook defaults to `Data\<data name> Working Codelist - OG.xlsx`,
+  beside the vendor's `... - Dynata` one. The other open-end outputs
+  (WinCross table, audit) stay in `Data\Partial\OEs`.
 - Table Merger and Quota Checker use `Data` as their working location.
 - Trend tables update `Job\NPA####.job` (see [Trend tables](#trend-tables)).
 - TOMAS uses `Qst\Spanish Ver`.

@@ -53,7 +53,11 @@ class OutputFolderTests(unittest.TestCase):
             self.assertEqual(Path(app.export_var.value), Path("C:/Job/Data/NPA3889-OEcoded.csv"))
             app._set_default_export(Path("C:/Job/Data/Partial/NPA3889PT.csv"))  # the job's Data, not Partial
             self.assertEqual(Path(app.export_var.value), Path("C:/Job/Data/NPA3889PT-OEcoded.csv"))
-            self.assertEqual(app._oe_folder(), oes)  # the WinCross table, audit and codebook stay in OEs
+            self.assertEqual(app._oe_folder(), oes)  # the WinCross table and audit stay in OEs
+
+            app.session.active_dataset = lambda: {"source_path": "C:/Job/Data/NPA3889PT.csv"}
+            folder, name = app._default_codebook_path()
+            self.assertEqual((folder, name), (Path("C:/Job/Data"), "NPA3889PT Working Codelist - OG.xlsx"))
 
 
 class ImportCodesTests(unittest.TestCase):

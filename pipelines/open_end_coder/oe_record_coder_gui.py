@@ -1939,15 +1939,30 @@ class RecordCoderApp:
         )
         messagebox.showinfo("Exported", "\n\n".join(details))
 
+    def _default_codebook_path(self) -> tuple[Path, str]:
+        """(folder, file name) for Export Codebook: the job's Data folder and
+        "<data name> Working Codelist - OG.xlsx" (NPA3887.csv -> NPA3887 Working
+        Codelist - OG.xlsx, beside the vendor's "... - Dynata" one)."""
+        source = None
+        dataset = self.session.active_dataset() if self.session is not None else None
+        if dataset is not None and dataset["source_path"]:
+            source = Path(str(dataset["source_path"]))
+        elif self.data_var.get().strip():
+            source = Path(self.data_var.get().strip())
+        if source is None:
+            survey = (self.session.get_meta("survey_id") if self.session is not None else "") or \
+                self.context.survey_id or "open_end"
+            return self._oe_folder(), f"{survey} Working Codelist - OG.xlsx"
+        return launch_paths.test_folder(self._data_folder(source)), f"{source.stem} Working Codelist - OG.xlsx"
+
     def export_codebook(self) -> None:
         if self.session is None:
             return
-        base = self._oe_folder()  # with the other open-end outputs
-        survey = self.session.get_meta("survey_id") or self.context.survey_id or "open_end"
+        base, name = self._default_codebook_path()
         picked = filedialog.asksaveasfilename(
             title="Export Codebook",
             initialdir=str(base),
-            initialfile=f"{survey}.OE-codelist.xlsx",
+            initialfile=name,
             defaultextension=".xlsx",
             filetypes=[("Excel", "*.xlsx")],
         )
