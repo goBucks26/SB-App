@@ -460,6 +460,48 @@ class SurveyLauncherTests(unittest.TestCase):
         summary = core.run_daily_quota_check(context)  # a fresh pair: nothing confirmed yet
         self.assertEqual(summary["status"], "not_confirmed")
         self.assertIn("Run Check to confirm", summary["message"])
+        import project_status
+
+        row = project_status.quota_status(context)  # the launcher's Quota check row follows the saved result
+        self.assertEqual((row.key, row.state), ("quota_checker", project_status.TODO))
+        self.assertIn("Run Check once", row.summary)
+
+    def test_quota_check_row_shows_the_latest_result(self) -> None:
+        import os
+
+        import project_status as ps
+
+        root = self._case_dir() / "NPA9909 Track"
+        (root / "Data").mkdir(parents=True)
+        sample = root / "Data" / "NPA9909.csv"
+        sample.write_text("x", encoding="utf-8")
+        context = core.ProjectContext.from_values("9909", root)
+        row = ps.quota_status(context)
+        self.assertEqual(row.state, ps.INFO)
+        self.assertIn("Runs after Add Data", row.summary)
+        self.assertIn("quota_checker", {item.key for item in ps.project_status(context)})
+
+        ran = {"status": "ran", "message": "Quota check on NPA9909.csv (n=40): 2 issue(s).", "sample": str(sample),
+               "issues": 2, "lines": ["Base cells: 3 open, 1 full, 1 over", "Over: North Men (5 of 4)"]}
+        core.save_quota_result(context, ran)
+        row = ps.quota_status(context)
+        self.assertEqual(row.state, ps.ATTENTION)
+        self.assertIn("2 quota(s) over or under their limits; 3 open, 1 full, 1 over", row.summary)
+        self.assertEqual((row.path, row.tool_key), (sample, "quota_checker"))
+
+        core.save_quota_result(context, {**ran, "issues": 0, "lines": ["Base cells: 5 open, 0 full, 0 over"]})
+        self.assertEqual(ps.quota_status(context).state, ps.DONE)
+        self.assertIn("no quota over or under its limit", ps.quota_status(context).summary)
+
+        later = sample.stat().st_mtime + 3600
+        os.utime(sample, (later, later))  # new data since the check
+        self.assertEqual(ps.quota_status(context).state, ps.ATTENTION)
+        self.assertIn("changed after the last quota check", ps.quota_status(context).summary)
+
+        core.save_quota_result(context, {"status": "failed", "message": "Quota check stopped: no column q9.",
+                                         "sample": str(sample)})
+        self.assertEqual(ps.quota_status(context).state, ps.ATTENTION)
+        self.assertIn("no column q9", ps.quota_status(context).summary)
 
     def test_partial_day_document_counts_field_days(self) -> None:
         import data_intake

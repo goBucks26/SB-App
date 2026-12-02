@@ -1428,10 +1428,40 @@ def run_table_gen(run: TableGenRun, *, app_root: Path = APP_ROOT) -> tuple[int, 
     return result.returncode, output
 
 
+QUOTA_RESULT_RELATIVE_PATH = Path("Job") / ".surveyplatform" / "quota_check.json"
+
+
 def run_daily_quota_check(context: ProjectContext, *, app_root: Path = APP_ROOT, timeout: int = 300) -> dict:
     """The Quota Checker's daily check on the job's live Data (quota_daily.py), in its own
     Python process (the packaged launcher has no pandas). Returns its summary:
-    {"status": "ran" | "not_confirmed" | "no_files" | "failed", "message", "lines", ...}."""
+    {"status": "ran" | "not_confirmed" | "no_files" | "failed", "message", "lines", ...},
+    also saved (with when it ran) for the launcher's Quota check row."""
+    summary = _daily_quota_summary(context, app_root, timeout)
+    save_quota_result(context, summary)
+    return summary
+
+
+def save_quota_result(context: ProjectContext, summary: dict) -> Path | None:
+    """Keep the latest quota check in Job\\.surveyplatform\\quota_check.json; None if it can't."""
+    path = context.project_root / QUOTA_RESULT_RELATIVE_PATH
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**summary, "checked_at": utc_now()}, indent=2), encoding="utf-8")
+    except OSError:
+        return None
+    return path
+
+
+def load_quota_result(context: ProjectContext) -> dict | None:
+    path = context.project_root / QUOTA_RESULT_RELATIVE_PATH
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and "status" in data else None
+
+
+def _daily_quota_summary(context: ProjectContext, app_root: Path, timeout: int) -> dict:
     script = app_root / "pipelines" / "sample_quota_checker" / "quota_daily.py"
     data_dir = resolve_relative_directory(context.project_root, ("Data",))
     if data_dir is None or not script.is_file():

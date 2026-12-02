@@ -13,7 +13,7 @@ import csv
 import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -24,6 +24,7 @@ from survey_launcher_core import (
     inspect_project_startup,
     is_final_questionnaire_name,
     job_file,
+    load_quota_result,
     merge_record_file,
     merged_data_file,
     resolve_relative_directory,
@@ -278,6 +279,41 @@ def open_end_status(context: ProjectContext) -> StatusItem:
                       f"{wave}{coded}/{total} responses coded (session {_when(session)})", session, "open_end_coder")
 
 
+def quota_status(context: ProjectContext) -> StatusItem:
+    """The latest quota check the launcher ran after Add Data (saved by run_daily_quota_check)."""
+    def item(state: str, summary: str, path: Path | None = None) -> StatusItem:
+        return StatusItem("quota_checker", "Quota check", state, summary, path, "quota_checker")
+
+    result = load_quota_result(context)
+    if result is None:
+        return item(INFO, "Runs after Add Data, once its columns are confirmed in the Quota Checker")
+    try:
+        checked = datetime.strptime(str(result.get("checked_at", "")), "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        checked = 0.0
+    when = datetime.fromtimestamp(checked).strftime("%b %d %H:%M").replace(" 0", " ") if checked else ""
+    status = result.get("status")
+    message = str(result.get("message", "")).strip()
+    sample = Path(result["sample"]) if result.get("sample") else None
+    if status == "not_confirmed":
+        return item(TODO, "Open the Quota Checker and Run Check once to confirm its columns; "
+                          "later days check automatically", sample)
+    if status == "no_files":
+        return item(INFO, message or "No quota workbook or data file in Data", None)
+    if status == "failed":
+        return item(ATTENTION, f"{when}: {message}", sample)
+    if sample is not None and _mtime(sample) > checked + 60:
+        return item(ATTENTION, f"{sample.name} changed after the last quota check ({when}); "
+                               "Add Data or open the Quota Checker", sample)
+    issues = int(result.get("issues", 0) or 0)
+    lines = [str(line) for line in result.get("lines", [])]
+    counts = next((line.split(": ", 1)[1] for line in lines if line.startswith("Base cells: ")), "")
+    detail = f"{issues} quota(s) over or under their limits" if issues else "no quota over or under its limit"
+    summary = f"{when}: {detail}" + (f"; {counts}" if counts else "")
+    return item(ATTENTION if issues else DONE, summary, sample)
+
+
 def qc_status(context: ProjectContext) -> StatusItem:
     qc_dir = resolve_relative_directory(context.project_root, ("Job", "QC"))
     issues_csv = _newest(_glob(qc_dir, "*/prelim_qc_issues.csv"))
@@ -387,6 +423,7 @@ STATUS_READERS = (
     merge_status,  # "Trend mapping": needs Table Gen's JSON
     job_and_trends_status,  # needs the trend mapping
     data_status,
+    quota_status,
     open_end_status,
     qc_status,
     deliverables_status,

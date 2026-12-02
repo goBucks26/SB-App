@@ -36,6 +36,7 @@ class DailyQuotaCheck:
     lines: list[str] = field(default_factory=list)  # issues worth reading, one per line
     quota: str = ""
     sample: str = ""
+    issues: int = 0  # quotas over or under their limits
 
 
 def summarize(result: CheckResult) -> list[str]:
@@ -80,7 +81,7 @@ def run_daily_quota_check(data_dir: Path | str | None, survey_id: str = "",
     issues = sum(1 for row in result.rows if row.status in {"Over", "Under Min", "Over Max"})
     message = (f"Quota check on {Path(sample).name} (n={result.sample_count}): "
                + (f"{issues} issue(s)." if issues else "no quota over or under its limit."))
-    return DailyQuotaCheck("ran", message, lines, str(quota), str(sample))
+    return DailyQuotaCheck("ran", message, lines, str(quota), str(sample), issues)
 
 
 def main(argv: list[str] | None = None) -> int:
