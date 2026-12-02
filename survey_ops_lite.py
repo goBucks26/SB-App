@@ -194,6 +194,8 @@ class SurveyLauncherApp:
         self.steps: dict[str, Step] = {}
         self.job_action = "build_job"  # what the WinCross job step's button does
         self.qc_view_folder: Path | None = None  # a current QC's folder: the QC button views it
+        # Phases folded in the step list: kept through refreshes and remembered between sessions.
+        self.collapsed_phases: set[str] = {str(p) for p in self.settings.get("collapsed_phases", []) or []}
         self.tools: tuple[ToolSpec, ...] = ()
         self.test_run_var = tk.BooleanVar(value=bool(self.settings.get("test_run", False)))
         self.test_run_note_var = tk.StringVar(value="")
@@ -450,10 +452,12 @@ class SurveyLauncherApp:
         self.status_items = {item.key: item for item in items}
         upcoming = next_step(items) if items else None
         tree = self.step_tree
+        self.collapsed_phases = self._collapsed_phases()  # as the user left them, before the rebuild
         tree.delete(*tree.get_children())
         self.steps = {}
         for phase, steps in JOB_PHASES:
-            parent = tree.insert("", tk.END, iid=PHASE_PREFIX + phase, text=phase, open=True, tags=("phase",))
+            parent = tree.insert("", tk.END, iid=PHASE_PREFIX + phase, text=phase,
+                                 open=phase not in self.collapsed_phases, tags=("phase",))
             for step in steps:
                 if step.tool_key and step.tool_key not in tools:
                     continue  # an optional tool that is turned off
@@ -481,7 +485,8 @@ class SurveyLauncherApp:
         if target:
             tree.selection_set(target)
             tree.focus(target)
-            tree.see(target)
+            if tree.item(tree.parent(target), "open"):
+                tree.see(target)  # see() would open a collapsed phase
         self._step_selected()
         self.more_menu.delete(0, tk.END)
         for key in MORE_TOOLS:
@@ -1064,11 +1069,20 @@ class SurveyLauncherApp:
         else:
             self.runner.stop()
 
+    def _collapsed_phases(self) -> set[str]:
+        """The phases folded in the step list now (before it is first filled: the saved ones)."""
+        tree = self.step_tree
+        phases = [iid for iid in tree.get_children() if iid.startswith(PHASE_PREFIX)]
+        if not phases:
+            return set(self.collapsed_phases)
+        return {iid[len(PHASE_PREFIX):] for iid in phases if not tree.item(iid, "open")}
+
     def on_close(self) -> None:
         if self._watch_job is not None:
             self.root.after_cancel(self._watch_job)
         self.runner.stop()
         self.settings["window_geometry"] = self.root.winfo_geometry()
+        self.settings["collapsed_phases"] = sorted(self._collapsed_phases())
         save_launcher_settings(self.settings, self.settings_path)
         self.root.destroy()
 

@@ -1102,6 +1102,32 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertIsNone(outcome.trends)  # no merged data: no trend wave
         self.assertFalse((root / "Job" / "Backups").exists())
 
+    def test_folded_phases_stay_folded_through_refreshes_and_sessions(self) -> None:
+        import tkinter as tk
+
+        from survey_ops_lite import PHASE_PREFIX, SurveyLauncherApp
+
+        settings = self._case_dir() / "launcher_settings.json"
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("No display for Tk")
+        root.withdraw()
+        app = SurveyLauncherApp(root, settings_path=settings)
+        tree = app.step_tree
+        tree.item(PHASE_PREFIX + "Fielding", open=False)  # the user folds Fielding
+        app._refresh_steps()  # e.g. after running a step
+        self.assertFalse(tree.item(PHASE_PREFIX + "Fielding", "open"))
+        self.assertTrue(tree.item(PHASE_PREFIX + "Setup", "open"))
+        app.on_close()  # saves the folded phases and closes the window
+
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        again = SurveyLauncherApp(root, settings_path=settings)
+        self.assertFalse(again.step_tree.item(PHASE_PREFIX + "Fielding", "open"))
+        self.assertTrue(again.step_tree.item(PHASE_PREFIX + "Delivery", "open"))
+
     def test_qc_results_window_reads_a_qc_run(self) -> None:
         import qc_results
 
