@@ -214,8 +214,8 @@ Each step's status is read from the project's files, so nothing is ticked by
 hand and it cannot drift out of date. Lines are Done, To do, Check (an input
 changed after the step ran), or `-` (not used in this project); a step with no
 status check (Weighting, Auto Results) shows where
-its app opens. "Next:" names the first Check, else the first To do, and that
-row is in bold.
+its app opens. There is no suggested next step: the tools are used in no
+fixed order.
 
 | Step | Read from | Check when |
 |---|---|---|
@@ -491,8 +491,9 @@ Other tools reuse existing archive conventions when present:
   `Survnum` (or another confirmed unique key), and exports a new
   coded CSV without modifying the imported datafile: by default
   `Data\<data name>-OEcoded.csv` (`NPA3887.csv` -> `Data\NPA3887-OEcoded.csv`).
-  Export Codebook defaults to `Data\<data name> Working Codelist - OG.xlsx`,
-  beside the vendor's `... - Dynata` one. The other open-end outputs
+  Export Codebook defaults to `Data\NPA#### Working Codelist - OG.xlsx`, named
+  by the job number alone (no `ts` or `PT`), beside the vendor's `... - Dynata`
+  one. The other open-end outputs
   (WinCross table, audit) stay in `Data\Partial\OEs`.
 - Table Merger and Quota Checker use `Data` as their working location.
 - Trend tables update `Job\NPA####.job` (see [Trend tables](#trend-tables)).

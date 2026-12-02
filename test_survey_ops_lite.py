@@ -1183,7 +1183,7 @@ class SurveyLauncherTests(unittest.TestCase):
         (root / "Job" / "NPA3880.job").write_text("[TABLES]\n", encoding="utf-8")
         context = core.ProjectContext.from_values("9981", root)
         job_status = project_status.wincross_job_status(context)
-        self.assertEqual(job_status.state, project_status.INFO)  # Next stays on fielding, not Setup
+        self.assertEqual(job_status.state, project_status.INFO)  # a waiting prior job is not To do yet
         self.assertIn("once the trend merge has run", job_status.summary)
 
     def test_test_run_build_job_writes_to_platform_test_and_keeps_the_prior_job(self) -> None:

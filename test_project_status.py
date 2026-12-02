@@ -41,7 +41,6 @@ class ProjectStatusTests(unittest.TestCase):
         self.assertEqual(status["questionnaire"].state, ps.TODO)
         self.assertEqual(status["table_gen"].state, ps.TODO)
         self.assertEqual(status["merge"].state, ps.INFO)
-        self.assertEqual(ps.next_step(list(status.values())).key, "questionnaire")
 
     def test_stale_inputs_need_attention(self) -> None:
         final = "NPA9993 Track Final 10.19.26.docx"

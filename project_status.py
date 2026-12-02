@@ -438,8 +438,3 @@ def project_status(context: ProjectContext) -> list[StatusItem]:
         except Exception as exc:  # one unreadable step must not hide the others
             items.append(StatusItem(reader.__name__.removesuffix("_status"), reader.__name__, INFO, f"Could not read: {exc}"))
     return items
-
-
-def next_step(items: list[StatusItem]) -> StatusItem | None:
-    """The first step that needs attention, else the first still to do."""
-    return next((i for i in items if i.state == ATTENTION), None) or next((i for i in items if i.state == TODO), None)

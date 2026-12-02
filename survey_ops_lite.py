@@ -53,7 +53,6 @@ from project_status import (
     STATE_LABELS,
     StatusItem,
     current_qc_folder,
-    next_step,
     project_status,
     wincross_job_action,
 )
@@ -192,7 +191,6 @@ class SurveyLauncherApp:
         self.project_root_var = tk.StringVar(value=project_root)
         self.recent_var = tk.StringVar(value="")
         self.status_var = tk.StringVar(value="Select a survey and project folder.")
-        self.next_step_var = tk.StringVar(value="Select a project to see its status.")
         self.status_items: dict[str, StatusItem] = {}
         self.steps: dict[str, Step] = {}
         self.job_action = "build_job"  # what the WinCross job step's button does
@@ -264,7 +262,6 @@ class SurveyLauncherApp:
         steps_frame.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
         steps_bar = ttk.Frame(steps_frame)
         steps_bar.pack(fill=tk.X, pady=(0, 6))
-        ttk.Label(steps_bar, textvariable=self.next_step_var, font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
         ttk.Button(steps_bar, text="Refresh Status", command=self._refresh_steps).pack(side=tk.RIGHT)
         tree_row = ttk.Frame(steps_frame)
         tree_row.pack(fill=tk.BOTH, expand=True)
@@ -286,7 +283,6 @@ class SurveyLauncherApp:
         self.step_tree.tag_configure("done", foreground="#15803d")
         self.step_tree.tag_configure("info", foreground="#6b7280")
         self.step_tree.tag_configure("phase", foreground=brand.INK, font=(brand.FONT, 9, "bold"))
-        self.step_tree.tag_configure("next", font=(brand.FONT, 9, "bold"))
         self.step_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar = ttk.Scrollbar(tree_row, orient=tk.VERTICAL, command=self.step_tree.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
@@ -453,7 +449,6 @@ class SurveyLauncherApp:
         except Exception:
             self.qc_view_folder = None
         self.status_items = {item.key: item for item in items}
-        upcoming = next_step(items) if items else None
         tree = self.step_tree
         self.collapsed_phases = self._collapsed_phases()  # as the user left them, before the rebuild
         tree.delete(*tree.get_children())
@@ -471,20 +466,10 @@ class SurveyLauncherApp:
                     values, tags = ("", self._tool_note(tools[step.tool_key])), ("info",)
                 else:
                     values, tags = ("", "Select a project"), ("info",)
-                if upcoming is not None and upcoming.key == step.key:
-                    tags += ("next",)
                 self.steps[step.key] = step
                 tree.insert(parent, tk.END, iid=step.key, text=step.label, values=values, tags=tags)
-        if self.context is None:
-            self.next_step_var.set("Select a project to see where it stands.")
-        elif upcoming is not None:
-            label = self.steps[upcoming.key].label if upcoming.key in self.steps else upcoming.label
-            self.next_step_var.set(f"Next: {label} - {upcoming.summary}")
-        else:
-            self.next_step_var.set("Next: nothing outstanding")
-        target = selected if selected in self.steps else (
-            upcoming.key if upcoming is not None and upcoming.key in self.steps else next(iter(self.steps), "")
-        )
+        # No suggested next step: the tools are used in no fixed order.
+        target = selected if selected in self.steps else next(iter(self.steps), "")
         if target:
             tree.selection_set(target)
             tree.focus(target)
