@@ -1102,11 +1102,32 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(outcome.consumed.parent, job_dir / "Backups")
         self.assertTrue((job_dir / "NPA9983.cht").is_file())
         self.assertEqual(outcome.renamed, ("NPA3880.cht -> NPA9983.cht",))
+        self.assertEqual((job_dir / "NPA9983.run").read_bytes(),
+                         b"[MISC]\r\nRunBoxPlainReport:1\r\nRunBoxEnhancedReport:0\r\n")  # plain text report
         self.assertIn("Tables from the prior job, adapted (1)", outcome.report.read_text(encoding="utf-8"))
+        self.assertIn("plain text report in NPA9983.run", outcome.report.read_text(encoding="utf-8"))
         self.assertEqual(project_status.wincross_job_status(context).state, project_status.DONE)
         self.assertEqual(project_status.trend_tables_status(context).state, project_status.DONE)
         status = {item.key: item for item in project_status.project_status(context)}
         self.assertEqual(status["wincross_job"].state, project_status.DONE)
+
+    def test_run_tables_defaults_to_the_plain_text_report(self) -> None:
+        folder = self._case_dir()
+        bare = folder / "bare.run"  # what WinCross writes before any run: comments only
+        bare.write_bytes(b"// If there are no banners selected...\r\n\r\n")
+        self.assertIn("plain text report", core.set_plain_text_report(bare))
+        self.assertEqual(bare.read_bytes(),
+                         b"// If there are no banners selected...\r\n\r\n[MISC]\r\n"
+                         b"RunBoxPlainReport:1\r\nRunBoxEnhancedReport:0\r\n")
+
+        used = folder / "used.run"
+        used.write_bytes(b"[BANNER/TABLE SELECTIONS]\r\nBanner Name:Marginal\r\n[MISC]\r\nRunBoxBannerItemIndex:2\r\n"
+                         b"RunBoxPlainReport:0\r\nRunBoxEnhancedReport:1\r\nAdvancedSelectionOption:0\r\n")
+        core.set_plain_text_report(used)
+        self.assertEqual(used.read_bytes(),
+                         b"[BANNER/TABLE SELECTIONS]\r\nBanner Name:Marginal\r\n[MISC]\r\nRunBoxBannerItemIndex:2\r\n"
+                         b"RunBoxPlainReport:1\r\nRunBoxEnhancedReport:0\r\nAdvancedSelectionOption:0\r\n")
+        self.assertEqual(core.set_plain_text_report(used), "")  # already plain: left alone
 
     def test_a_waiting_prior_job_is_info_until_the_trend_merge(self) -> None:
         import project_status

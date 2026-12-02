@@ -1812,6 +1812,45 @@ class BuildJobOutcome:
     renamed: tuple[str, ...]  # companion files renamed to this job's name
 
 
+# WinCross's Run Tables dialog remembers its report format in the job's .run file.
+PLAIN_TEXT_RUN_SETTINGS = (("RunBoxPlainReport", "1"), ("RunBoxEnhancedReport", "0"))
+
+
+def set_plain_text_report(run_file: Path) -> str:
+    """Make Run Tables default to the plain text report: RunBoxPlainReport:1 and
+    RunBoxEnhancedReport:0 in the .run file's [MISC] section (the file is made if
+    missing). Returns a note for the build report, or "" when already set."""
+    if run_file.is_file():
+        text = run_file.read_bytes().decode("latin-1")
+    else:
+        text = ""
+    newline = "\r\n" if "\r\n" in text or not text else "\n"
+    lines = text.splitlines()
+    misc = next((i for i, line in enumerate(lines) if line.strip().upper() == "[MISC]"), None)
+    if misc is None:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.append("[MISC]")
+        misc = len(lines) - 1
+    end = next((i for i in range(misc + 1, len(lines)) if lines[i].strip().startswith("[")), len(lines))
+    changed = False
+    for key, value in PLAIN_TEXT_RUN_SETTINGS:
+        found = next((i for i in range(misc + 1, end) if lines[i].split(":", 1)[0].strip() == key), None)
+        wanted = f"{key}:{value}"
+        if found is None:
+            lines.insert(end, wanted)
+            end += 1
+            changed = True
+        elif lines[found].strip() != wanted:
+            lines[found] = wanted
+            changed = True
+    if not changed:
+        return ""
+    run_file.parent.mkdir(parents=True, exist_ok=True)
+    run_file.write_bytes((newline.join(lines) + newline).encode("latin-1"))
+    return f"Run Tables set to the plain text report in {run_file.name}."
+
+
 def finish_build_job(
     context: ProjectContext, run: BuildJobRun, built: BuiltJob, *, add_older=(), app_root: Path = APP_ROOT,
 ) -> BuildJobOutcome:
@@ -1844,6 +1883,7 @@ def finish_build_job(
             if companion.is_file() and companion.suffix.casefold() != ".job" and not target.exists():
                 companion.rename(target)
                 renamed.append(f"{companion.name} -> {target.name}")
+    run_note = set_plain_text_report(run.output.with_suffix(".run"))
     report_dir = run.backup_dir if run.backup_dir is not None else run.output.parent
     report = report_dir / f"{run.output.stem}(Build report {stamp}).txt"
     lines = [f"Built {run.output.name} from {run.prior.name}", f"Table Gen: {run.tables.name}",
@@ -1857,6 +1897,8 @@ def finish_build_job(
         lines.append("Trend tables: no new wave added (no merged data, or no trend tables).")
     if consumed is not None:
         lines += ["", f"Prior job moved to {consumed}", *renamed]
+    if run_note:
+        lines += ["", run_note]
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
     record_tool_launch(context, TOOL_BY_KEY["wincross_job"], run.output.parent)

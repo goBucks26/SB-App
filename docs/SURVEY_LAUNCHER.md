@@ -97,7 +97,9 @@ WinCross job from the prior wave's:
    `Job\Backups\NPA####(BuildBackup ...).job` after a confirm). The prior job
    is moved to `Job\Backups\NPA3880(PriorJob ...).job`, and its companion
    files (`.cht`, `.css`, `.run`, ...) are renamed to this job's name unless
-   that name is taken. A report of every table matched, new, kept and dropped
+   that name is taken. The job's `.run` file gets `RunBoxPlainReport:1` and
+   `RunBoxEnhancedReport:0` under `[MISC]` (made if missing), so Run Tables
+   opens on the plain text report. A report of every table matched, new, kept and dropped
    is saved beside them (`NPA####(Build report ...).txt`).
 
 In a test run the job and report go to `PlatformTest\Job` and the prior job
@@ -109,6 +111,10 @@ to this one: `(8-11)` -> `(8-12)`, `(8,9,10,11)` -> `(8,9,10,11,12)`,
 naming one wave only (`if timeseries(11) assign WEIGHT = 3880_WEIGHT`) is
 wave-specific and left as it is, as is a line reading a column not asked this
 wave (e.g. `qsplit`, only carried over); the report lists both kinds.
+
+After the glossary's `DECLARE` lines, Build Job adds this wave's weight
+placeholder, `if timeseries(12) assign WEIGHT = (1)` (the newest wave in the
+merged data), unless the glossary already assigns that wave's `WEIGHT`.
 
 Not done yet: this wave's own glossary lines (e.g. `if timeseries(12) assign
 WEIGHT = 3887_WEIGHT`) and the new banner column.
