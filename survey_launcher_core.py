@@ -1492,6 +1492,99 @@ def merged_data_file(context: ProjectContext, *, test_run: bool = False) -> Path
     return newest(data_dir.glob(pattern)) if data_dir is not None else None
 
 
+# Table Gen adds these tables to every job (append_static_tables in
+# wincrossTableCompile.py); each needs at least one of its columns in the data.
+STATIC_TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "TREGION": ("REGIONCODE",),
+    "TURBANICITY": ("REG_URBANICITY",),
+    "TGVOTEHIST": ("VF_G2024", "VF_G2022", "VF_G2020", "VF_G2018", "VOTEHIST"),
+    "TPVOTEHIST": ("VF_P2024", "VF_P2022", "VF_P2020", "VF_P2018", "PVOTEHIST"),
+    "TPARTISANSCORE": ("PARTISANSCORE",),
+    "TCOLLEGESCORE": ("TS_COLGRADSCR",),
+    "TLANG": ("QLANG",),
+    "TINTERVIEWTYPE": ("INTTYPE",),
+}
+_TABLE_ID_LINE_RE = re.compile(r"^(T[A-Za-z0-9_]+)\^\d+\s*$")
+
+
+def static_table_data_file(context: ProjectContext) -> Path | None:
+    """The data whose columns decide the fixed tables: this wave's Data\\NPA####.csv,
+    else the earlier wave's file Project Startup put in Data\\Merge (same columns)."""
+    prefix = data_file_prefix(context).casefold()
+    data_dir = resolve_relative_directory(context.project_root, ("Data",))
+    if data_dir is not None:
+        current = [p for p in data_dir.glob("*.csv") if p.stem.casefold() == prefix]
+        if current:
+            return current[0]
+    merge = resolve_relative_directory(context.project_root, ("Data", "Merge"))
+    if merge is None:
+        return None
+    earlier = [p for p in merge.glob("*.csv")
+               if re.match(r"npa\d+", p.stem.casefold()) and not p.stem.casefold().startswith(prefix)
+               and "backup" not in p.stem.casefold()]
+    return max(earlier, key=lambda p: p.stat().st_mtime) if earlier else None
+
+
+def csv_columns(path: Path) -> set[str]:
+    """The data file's column names, upper-cased."""
+    import csv
+
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            with path.open(encoding=encoding, newline="") as handle:
+                header = next(csv.reader(handle), [])
+            return {name.strip().upper() for name in header if name.strip()}
+        except UnicodeDecodeError:
+            continue
+    return set()
+
+
+def drop_static_tables_without_data(tables_path: Path, columns: set[str]) -> tuple[list[str], list[str]]:
+    """Remove from Table Gen's TABLES file each fixed table none of whose columns
+    is in the data. Returns (removed table headers, notes on tables kept with some
+    columns missing)."""
+    lines = tables_path.read_text(encoding="utf-8").split("\n")
+    kept: list[str] = []
+    removed: list[str] = []
+    notes: list[str] = []
+    index = 0
+    while index < len(lines):
+        match = _TABLE_ID_LINE_RE.match(lines[index])
+        end = index + 1
+        if match:
+            while end < len(lines) and not _TABLE_ID_LINE_RE.match(lines[end]) and lines[end].strip() != "```":
+                end += 1
+        needed = STATIC_TABLE_COLUMNS.get(match.group(1).upper()) if match else None
+        if needed:
+            header = lines[index + 2].strip() if index + 2 < end else match.group(1)
+            missing = [name for name in needed if name not in columns]
+            if len(missing) == len(needed):
+                removed.append(f"{header} (no {needed[-1]})")
+                index = end
+                continue
+            if missing:
+                notes.append(f"Kept {header}, but the data has no {', '.join(missing)}.")
+        kept.extend(lines[index:end])
+        index = end
+    if removed:
+        tables_path.write_text("\n".join(kept), encoding="utf-8")
+    return removed, notes
+
+
+def check_static_tables(context: ProjectContext, tables_path: Path) -> list[str]:
+    """After Table Gen: drop the fixed tables the job's data has no columns for. Log lines."""
+    data = static_table_data_file(context)
+    if data is None:
+        return ["Kept Table Gen's fixed tables (Region, vote history, Interview language, ...): "
+                "no data in Data or Data\\Merge yet to check their columns against."]
+    columns = csv_columns(data)
+    if not columns:
+        return [f"Kept Table Gen's fixed tables: could not read the columns of {data.name}."]
+    removed, notes = drop_static_tables_without_data(tables_path, columns)
+    lines = [f"Removed {len(removed)} table(s) with no column in {data.name}: {'; '.join(removed)}"] if removed else []
+    return lines + notes
+
+
 @dataclass(frozen=True)
 class TrendTablesRun:
     """Adding this wave to the job's "Trend Table - " tables: read ``source``, write

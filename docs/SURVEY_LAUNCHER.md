@@ -186,6 +186,16 @@ WinCross job step's button is **Build Job**, or **Update Trends** once the job
 is built and only its trend tables are behind the merged data. A prior job
 waiting in Job before the trend mapping has run shows as `-`, not To do.
 
+Table Gen adds a fixed set of tables to every job: Region (`REGIONCODE`),
+Urbanicity (`REG_URBANICITY`), General and Primary Vote History (`VF_G*` /
+`VOTEHIST`, `VF_P*` / `PVOTEHIST`), Partisanship Score (`PARTISANSCORE`),
+College Graduate Score (`TS_COLGRADSCR`), Interview language (`QLANG`) and
+Interview type (`INTTYPE`). After a launcher run, each one whose columns are
+all missing from the data is removed from the TABLES file; one missing only
+some (say `VF_G2018`) is kept and the log names the missing columns. The data
+checked is this wave's `Data\NPA####.csv`, else the earlier wave's file in
+`Data\Merge`; with neither, all are kept and the log says so.
+
 Tools that are not job steps are under **More tools**: the Question Browser,
 and TOMAS while it is turned on. The browser workbench
 (`run_survey_browser.bat`) still runs on its own but is not in the launcher.

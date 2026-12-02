@@ -1518,6 +1518,42 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(code, 1)  # a clean exit without the tables file is a failure
         self.assertIn("not written", output)
 
+    def test_fixed_tables_without_data_columns_are_removed_after_table_gen(self) -> None:
+        root = self._case_dir() / "NPA9977 Job"
+        tables = root / "Job" / "Table Gen" / "NPA9977 FinalTABLES.autogen.txt"
+        tables.parent.mkdir(parents=True)
+        text = "\n".join([
+            "```", "[TABLES]",
+            "TQ1^9001", " BANNER1", " Q1 header", " TOTAL^TN^1", " Yes^Q1 (1)^NS",
+            "TGVOTEHIST^9002", " BANNER1", " General Vote History", " TOTAL^TN^0", " 2024^VF_G2024 (A)^NS",
+            " 0/4^VOTEHIST (0)^NS",
+            "TLANG^9003", " BANNER2", " Interview language", " TOTAL ANSWERING^TN^1", " English^QLANG (1,499)^NS",
+            "TINTERVIEWTYPE^9004", " BANNER2", " Interview type", " TOTAL ANSWERING^TN^1", " Landline^INTTYPE (1)^NS",
+            "```", "",
+        ])
+        tables.write_text(text, encoding="utf-8")
+        context = core.ProjectContext.from_values("NPA9977PT", root)
+
+        self.assertIn("no data in Data or Data\\Merge", core.check_static_tables(context, tables)[0])
+        self.assertEqual(tables.read_text(encoding="utf-8"), text)  # nothing to check against: all kept
+
+        merge = root / "Data" / "Merge"
+        merge.mkdir(parents=True)
+        (merge / "NPA9970tsSB.csv").write_text("survnum,Q1,qlang,VOTEHIST\n1,1,1,2\n", encoding="cp1252")
+        self.assertEqual(core.static_table_data_file(context), merge / "NPA9970tsSB.csv")  # the earlier wave
+        (root / "Data" / "NPA9977.csv").write_text("survnum,Q1,VOTEHIST,inttype\n1,1,2,1\n", encoding="utf-8")
+        self.assertEqual(core.static_table_data_file(context), root / "Data" / "NPA9977.csv")  # this wave first
+
+        notes = core.check_static_tables(context, tables)
+        self.assertEqual(notes[0], "Removed 1 table(s) with no column in NPA9977.csv: Interview language (no QLANG)")
+        self.assertIn("Kept General Vote History, but the data has no VF_G2024", notes[1])
+        result = tables.read_text(encoding="utf-8")
+        self.assertNotIn("TLANG^9003", result)
+        self.assertNotIn("QLANG", result)
+        for kept in ("TQ1^9001", "TGVOTEHIST^9002", "TINTERVIEWTYPE^9004", " Landline^INTTYPE (1)^NS"):
+            self.assertIn(kept, result)
+        self.assertTrue(result.rstrip().endswith("```"))
+
     def test_test_run_qc_checks_the_test_table_gen_outputs(self) -> None:
         context, table_gen = self._table_gen_job()
         (table_gen / "Extra Outputs").mkdir()

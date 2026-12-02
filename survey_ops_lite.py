@@ -30,6 +30,7 @@ from survey_launcher_core import (
     build_job_text,
     finish_build_job,
     plan_build_job,
+    check_static_tables,
     plan_table_gen,
     plan_trend_tables,
     record_tool_launch,
@@ -1004,14 +1005,22 @@ class SurveyLauncherApp:
         self.settings = remember_project(context, settings_path=self.settings_path)
         if code == 0:
             json_note = None if test_run else self._copy_json_to_merge(context, run.json)
+            try:
+                table_notes = check_static_tables(context, run.tables)
+            except Exception as exc:  # the tables are still usable as generated
+                table_notes = [f"Could not check the fixed tables against the data: {exc}"]
             self._refresh_steps()
             self.status_var.set("Table Gen finished")
             self.log(f"Table Gen finished: {run.tables.name}. Other outputs in {run.raw.parent.name}.")
+            for note in table_notes:
+                self.log(note)
+            removed_note = next((note for note in table_notes if note.startswith("Removed ")), None)
             self._result_dialog(
                 "Table Gen",
                 f"Tables generated:\n{run.tables.name}\n\nRAW, JSON, banners and cover are in "
                 f"{run.raw.parent.name}.\nFolder: {run.output_dir}"
-                + (f"\n\n{json_note}." if json_note else ""),
+                + (f"\n\n{json_note}." if json_note else "")
+                + (f"\n\n{removed_note}" if removed_note else ""),
                 [("Open Folder", lambda: open_path(run.output_dir)), ("Open Tables", lambda: open_path(run.tables))],
             )
             return
