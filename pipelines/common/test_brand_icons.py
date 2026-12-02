@@ -41,6 +41,17 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue((HERE / name).is_file())
 
+    def test_packaged_apps_with_a_runner_bundle_its_frames(self) -> None:
+        # Without the frames, a packaged app shows the runner's text but no figure.
+        for spec in sorted(HERE.parent.glob("*/*.spec")):
+            script = spec.with_suffix(".py")
+            if not script.is_file() or "brand.Runner(" not in script.read_text(encoding="utf-8"):
+                continue
+            with self.subTest(spec=spec.name):
+                text = spec.read_text(encoding="utf-8")
+                self.assertIn('"runner"', text)
+                self.assertIn("runner_*.png", text)
+
     def test_runner_animates_and_stops(self) -> None:
         import tkinter as tk
 

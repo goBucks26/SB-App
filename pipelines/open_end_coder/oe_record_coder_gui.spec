@@ -49,6 +49,10 @@ APP_ICON = str(APP_ICON_DIR / "open_end_coder.ico")
 APP_ICON_DATAS = [(APP_ICON, "icons")] + [
     (str(path), "icons") for path in sorted(APP_ICON_DIR.glob("open_end_coder_*.png"))
 ]
+# The header's running figure while Claude is coding (brand.Runner reads runner/runner_N.png).
+APP_ICON_DATAS += [
+    (str(path), "runner") for path in sorted((APP_ICON_DIR.parent / "runner").glob("runner_*.png"))
+]
 
 a = Analysis(
     ["oe_record_coder_gui.py"],
