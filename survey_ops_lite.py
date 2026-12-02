@@ -1124,12 +1124,16 @@ class SurveyLauncherApp:
             self.root.after_cancel(self._watch_job)
             self._watch_job = None
         still_open = []
+        app_closed = False
         for label, process in self.running_tools:
             if process.poll() is None:
                 still_open.append((label, process))
             elif not getattr(process, "quiet", False):
                 self.log(f"{label} closed.")
+                app_closed = True
         self.running_tools = still_open
+        if app_closed and self.context is not None:
+            self._refresh_steps()  # e.g. the Quota Checker's Run Check, shown in its row
         if still_open:
             self.runner.start(self.running_tools_text())
             self._watch_job = self.root.after(self.TOOL_WATCH_MS, self._watch_tools)

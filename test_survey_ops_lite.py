@@ -488,6 +488,10 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(row.state, ps.ATTENTION)
         self.assertIn("2 quota(s) over or under their limits; 3 open, 1 full, 1 over", row.summary)
         self.assertEqual((row.path, row.tool_key), (sample, "quota_checker"))
+        sys.path.insert(0, str(Path(core.__file__).parent / "pipelines" / "sample_quota_checker"))
+        from quota_daily import LAUNCHER_RESULT  # the Quota Checker window saves to the same file
+
+        self.assertEqual(LAUNCHER_RESULT, core.QUOTA_RESULT_RELATIVE_PATH)
 
         core.save_quota_result(context, {**ran, "issues": 0, "lines": ["Base cells: 5 open, 0 full, 0 over"]})
         self.assertEqual(ps.quota_status(context).state, ps.DONE)
@@ -1496,19 +1500,23 @@ class SurveyLauncherTests(unittest.TestCase):
                                after_cancel=lambda _job: None)
         logged: list[str] = []
         merger, weighting = Process(), Process()
+        refreshed: list[bool] = []
         app = SimpleNamespace(root=root, runner=Runner(), log=logged.append, _watch_job=None,
-                              TOOL_WATCH_MS=500, running_tools=[("Table Merger", merger), ("Weighting", weighting)])
+                              TOOL_WATCH_MS=500, running_tools=[("Table Merger", merger), ("Weighting", weighting)],
+                              context=object(), _refresh_steps=lambda: refreshed.append(True))
         app.running_tools_text = lambda: SurveyLauncherApp.running_tools_text(app)
         app._watch_tools = lambda: SurveyLauncherApp._watch_tools(app)
 
         SurveyLauncherApp._watch_tools(app)
         self.assertEqual(app.runner.text, "Running: Table Merger, Weighting")
         self.assertEqual(len(scheduled), 1)  # checks again shortly
+        self.assertEqual(refreshed, [])
 
         merger.code = 0
         SurveyLauncherApp._watch_tools(app)
         self.assertEqual(app.runner.text, "Running: Weighting")
         self.assertEqual(logged, ["Table Merger closed."])
+        self.assertEqual(refreshed, [True])  # the step list re-reads what the app saved
 
         weighting.code = 0
         SurveyLauncherApp._watch_tools(app)

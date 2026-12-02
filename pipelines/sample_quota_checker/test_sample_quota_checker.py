@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -155,6 +156,16 @@ class SampleQuotaCheckerTests(unittest.TestCase):
         self.assertIn("n=3", later.message)
         self.assertIn("Base cells: 1 open, 0 full, 1 over", later.lines)  # Men 2 of 1, Women 1 of 2
         self.assertIn("Over: North | Men (2 of 1)", later.lines)
+        self.assertEqual(later.issues, 1)
+
+        from quota_daily import LAUNCHER_RESULT, save_for_launcher
+
+        self.assertIsNone(save_for_launcher(later, ""))  # not opened from the launcher
+        saved = save_for_launcher(later, data.parent)  # what the window's Run Check does
+        self.assertEqual(saved, data.parent / LAUNCHER_RESULT)
+        record = json.loads(saved.read_text(encoding="utf-8"))
+        self.assertEqual((record["status"], record["issues"], record["sample"]), ("ran", 1, str(sample)))
+        self.assertTrue(record["checked_at"].endswith("Z"))
 
         save_mapping(quota, sample, {"region": "regioncode", "gender": "sex_gone"}, store_path=store)
         broken = run_daily_quota_check(data, "NPA9997", store_path=store)

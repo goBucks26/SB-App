@@ -224,7 +224,7 @@ row is in bold.
 | Trend mapping | `Data\Merge\merge_runs`, `Data\NPA####ts*.csv`, carry-over review file | current data delivered after the last merge |
 | WinCross job | `Job\NPA####.job` and any other `.job` in Job (a prior wave's job waiting for Build Job); once built, the newest TIMESERIES in the merged data vs. the newest wave its "Trend Table - " tables reach | To do: a prior job waiting after the trend mapping, or trend tables behind the data |
 | Data | `Data\NPA####*.csv`, and the highest Day N in `Data\Partial\*Day N*.docx` (adding a data zip makes that day's partial) | |
-| Quota check | the last daily quota check after Add Data, `Job\.surveyplatform\quota_check.json`: when it ran, quotas over or under their limits, and the base cells' open/full/over counts (To do until its columns are confirmed in the Quota Checker) | a quota over or under its limit, the check stopped, or the data file changed after it |
+| Quota check | the last quota check, `Job\.surveyplatform\quota_check.json`, saved by the daily check after Add Data and by Run Check in a Quota Checker opened from the launcher (the row updates when it closes): when it ran, quotas over or under their limits, and the base cells' open/full/over counts (To do until its columns are confirmed in the Quota Checker) | a quota over or under its limit, the check stopped, or the data file changed after it |
 | Open ends | `*.oe_session.sqlite` under `Data` (read-only): latest-wave coded / total | |
 | Preliminary QC | newest `Job\QC\*\prelim_qc_issues.csv` | data or job changed after the QC, or critical issues |
 | Final deliverables | `Results`, `Tab`, `Cover` DOCX in the project folder | |

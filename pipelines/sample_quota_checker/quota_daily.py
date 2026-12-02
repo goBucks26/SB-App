@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from quota_matching import find_questionnaire, load_questions, suggest_matches
@@ -77,11 +78,35 @@ def run_daily_quota_check(data_dir: Path | str | None, survey_id: str = "",
     except Exception as exc:  # e.g. a confirmed column the new data no longer has
         return DailyQuotaCheck("failed", f"Quota check stopped: {exc}. Open the Quota Checker to fix it.",
                                quota=str(quota), sample=str(sample))
+    return ran_check(result, quota, sample)
+
+
+def ran_check(result: CheckResult, quota: Path | str, sample: Path | str) -> DailyQuotaCheck:
+    """The summary of a finished check (the daily check's or the window's Run Check)."""
     lines = summarize(result)
     issues = sum(1 for row in result.rows if row.status in {"Over", "Under Min", "Over Max"})
     message = (f"Quota check on {Path(sample).name} (n={result.sample_count}): "
                + (f"{issues} issue(s)." if issues else "no quota over or under its limit."))
     return DailyQuotaCheck("ran", message, lines, str(quota), str(sample), issues)
+
+
+# The launcher's Quota check row reads the latest check from here (survey_launcher_core
+# keeps the same path as QUOTA_RESULT_RELATIVE_PATH).
+LAUNCHER_RESULT = Path("Job") / ".surveyplatform" / "quota_check.json"
+
+
+def save_for_launcher(check: DailyQuotaCheck, project_root: Path | str | None) -> Path | None:
+    """Save a check for the launcher's Quota check row; None without a project or on error."""
+    if not project_root:
+        return None
+    path = Path(project_root) / LAUNCHER_RESULT
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**asdict(check), "checked_at": stamp}, indent=2), encoding="utf-8")
+    except OSError:
+        return None
+    return path
 
 
 def main(argv: list[str] | None = None) -> int:

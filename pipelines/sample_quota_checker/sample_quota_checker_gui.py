@@ -444,6 +444,19 @@ class QuotaCheckerApp:
             return
         self.mapping_status_var.set("Check complete; mapping saved for this quota/sample pair.")
         self.render_result(self.result)
+        self._save_for_launcher(quota, sample)
+
+    def _save_for_launcher(self, quota: str, sample: str) -> None:
+        """Opened from the launcher: its Quota check row shows this check."""
+        project_root = os.environ.get("SURVEY_PLATFORM_PROJECT_ROOT", "").strip()
+        if not project_root or self.result is None:
+            return
+        try:
+            from quota_daily import ran_check, save_for_launcher
+
+            save_for_launcher(ran_check(self.result, quota, sample), project_root)
+        except Exception:  # the check itself is done; the launcher row is a convenience
+            pass
 
     def render_result(self, result: CheckResult) -> None:
         self.tree.delete(*self.tree.get_children())
