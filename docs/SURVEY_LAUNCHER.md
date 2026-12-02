@@ -401,8 +401,12 @@ at the sibling job folders first (`Stelson\2026\NPA3880 Track Week 3` for
 NPA3887), then widens one level at a time up to the client folder above the
 year folders, so the first job of a year uses last year's cover and
 `Bean\2026\General` finds `Bean\2026\Primary`. At each level the highest NPA
-number below the current job with a cover wins. With no earlier cover, Cover
-starts blank. The launcher log names the cover that was copied.
+number below the current job with a cover wins. A job not inside a year folder
+only searches its sibling folders, since the folders above it hold other
+clients' jobs. With no earlier cover, Cover starts from
+`templates\NPAXXXX Generic Cover.docx` with `NPAXXXX` set to the survey ID;
+NAME, LOCATION, MONTH YEAR and the OVERVIEW are left for the analyst (blank if
+the template is missing). The launcher log names the cover that was copied.
 
 The copied cover is then marked up for the new survey (`cover_prep.py`), on its
 first two pages only: every `NPA####` becomes the new survey ID, and these are

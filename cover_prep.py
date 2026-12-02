@@ -100,6 +100,25 @@ def prepare_copied_cover(path: Path, survey_id: str) -> CoverChanges:
     return changes
 
 
+PLACEHOLDER_ID_RE = re.compile(r"\bNPAX{2,}\b", re.IGNORECASE)
+
+
+def fill_generic_cover(path: Path, survey_id: str) -> int:
+    """Put the survey ID in place of NPAXXXX in the generic cover. Returns places replaced."""
+    document = Document(str(path))
+    paragraphs = list(document.paragraphs)
+    for table in document.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                paragraphs.extend(cell.paragraphs)
+    replaced = 0
+    for paragraph in paragraphs:
+        for match in reversed(list(PLACEHOLDER_ID_RE.finditer(_text(paragraph)))):
+            replaced += _edit_span(paragraph, match.start(), match.end(), new_text=survey_id)
+    document.save(str(path))
+    return replaced
+
+
 def _first_pages(document, count: int) -> list[list]:
     """Non-empty paragraphs of the first pages, split at page and section breaks."""
     pages: list[list] = [[]]

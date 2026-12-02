@@ -406,6 +406,8 @@ STARTUP_DOCUMENT_SUFFIXES: tuple[str, ...] = ("Tab", "Trend Marginals", "Trend T
 RESULTS_DOCUMENT_SUFFIX = "Results"
 TREND_MARGINALS_SUFFIX = "Trend Marginals"
 TREND_MARGINALS_TEMPLATE = APP_ROOT / "templates" / "Trend Marginals Template.docx"
+# The cover for a client with no earlier job: NPAXXXX becomes the survey ID.
+GENERIC_COVER_TEMPLATE = APP_ROOT / "templates" / "NPAXXXX Generic Cover.docx"
 COVER_SUFFIX = "Cover"
 _PROJECT_FOLDER_RE = re.compile(r"^NPA(\d+)\b", re.IGNORECASE)
 _YEAR_FOLDER_RE = re.compile(r"^(19|20)\d{2}$")
@@ -626,7 +628,8 @@ def find_prior_cover(project_root: Path, survey_id: str) -> Path | None:
     NPA3887), then widens one level at a time, up to the client folder (the one
     holding the year folders), so the first job of a year finds last year's
     cover and Bean\\2026\\General finds Bean\\2026\\Primary. At each level the
-    highest NPA number below the current job that has a cover wins.
+    highest NPA number below the current job that has a cover wins. Without a
+    year folder only the sibling folders are searched: further up are other clients.
 
     A test project inside a real job, such as
     Stelson\\2026\\NPA3887 Track Week 2\\Job\\OG Clean\\NPA3887pt, searches from
@@ -662,8 +665,11 @@ def _search_prior_jobs(project_root: Path, survey_id: str, accept, require_year_
         return None
     current = int(match.group(0))
     levels, has_year = _client_search_levels(project_root)
-    if require_year_layout and not has_year:
-        return None
+    if not has_year:
+        if require_year_layout:
+            return None
+        # Without a client/year layout, the folders further up hold other clients' jobs.
+        levels = levels[:1]
     for level in levels:
         best = None
         for pattern in ("*", "*/*", "*/*/*"):
@@ -745,8 +751,20 @@ def _write_cover(path: Path, project_root: Path, survey_id: str) -> str:
 
     prior = find_prior_cover(project_root, survey_id)
     if prior is None:
-        Document().save(str(path))
-        return "No cover found in an earlier job for this client; created a blank Cover."
+        if not GENERIC_COVER_TEMPLATE.is_file():
+            Document().save(str(path))
+            return (f"No cover found in an earlier job for this client, and the generic cover "
+                    f"template not found ({GENERIC_COVER_TEMPLATE}); created a blank Cover.")
+        shutil.copy2(GENERIC_COVER_TEMPLATE, path)
+        note = "No cover found in an earlier job for this client; started from the generic cover"
+        try:
+            from cover_prep import fill_generic_cover
+
+            replaced = fill_generic_cover(path, survey_id)
+        except Exception as exc:  # the copy is still usable; report and move on
+            return f"{note}. Could not fill in the survey ID: {exc}"
+        filled = f"{survey_id} filled in" if replaced else "survey ID not filled in"
+        return f"{note} ({filled}). Fill in NAME, LOCATION, MONTH YEAR and the OVERVIEW by hand."
     shutil.copy2(prior, path)
     note = f"Cover copied from the prior job: {prior}"
     try:

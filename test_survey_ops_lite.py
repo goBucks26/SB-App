@@ -80,8 +80,9 @@ class SurveyLauncherTests(unittest.TestCase):
         ]
         self.assertEqual(list(result.created_documents), expected_docs)
         tab, trend_marginals, trend_tables, cover, results = expected_docs
-        for path in (tab, trend_tables, cover):
+        for path in (tab, trend_tables):
             self.assertEqual("".join(p.text for p in Document(str(path)).paragraphs), "")
+        self.assertIn("NPA9998", "".join(p.text for p in Document(str(cover)).paragraphs))  # generic cover
         # The fixture questionnaire is not a real DOCX, so the template's XX-NN stays.
         self.assertEqual([p.text for p in Document(str(trend_marginals)).paragraphs[:2]], ["XX-NN", "Trend Marginals"])
         self.assertEqual(results.read_bytes(), b"latest")  # Results starts as the Final questionnaire
@@ -760,7 +761,17 @@ class SurveyLauncherTests(unittest.TestCase):
 
         self.assertEqual(core.find_prior_cover(current, "NPA9945"), year / "Primary" / "NPA9940" / "NPA9940 Client Primary Cover.docx")
 
-    def test_project_startup_copies_prior_cover_or_makes_blank(self) -> None:
+    def test_prior_cover_without_a_year_folder_stays_with_the_siblings(self) -> None:
+        archive = self._case_dir() / "Archive"
+        self._job(archive / "Other Client" / "Polls" / "NPA9905", "NPA9905 Other Client Cover.docx")
+        current = self._job(archive / "New Client" / "NPA9911")
+        self.assertIsNone(core.find_prior_cover(current, "NPA9911"))
+
+        self._job(archive / "New Client" / "NPA9908", "NPA9908 New Client Cover.docx")
+        self.assertEqual(core.find_prior_cover(current, "NPA9911"),
+                         archive / "New Client" / "NPA9908" / "NPA9908 New Client Cover.docx")
+
+    def test_project_startup_copies_prior_cover_or_starts_generic(self) -> None:
         year = self._case_dir() / "Archive" / "Client" / "2026"
         self._job(year / "NPA9930 Week 4", "NPA9930 Client Week 4 Cover.docx")
         root = self._job(year / "NPA9935 Week 3")
@@ -776,9 +787,12 @@ class SurveyLauncherTests(unittest.TestCase):
         lonely = self._job(self._case_dir() / "Archive" / "New Client" / "2026" / "NPA9936")
         (lonely / "Qst").mkdir()
         (lonely / "Qst" / "NPA9936 New Final.docx").write_bytes(b"qst")
-        blank = core.run_project_startup(core.ProjectContext.from_values("NPA9936", lonely))
-        self.assertEqual("".join(p.text for p in Document(str(lonely / "NPA9936 New Cover.docx")).paragraphs), "")
-        self.assertIn("created a blank Cover", " ".join(blank.document_notes))
+        generic = core.run_project_startup(core.ProjectContext.from_values("NPA9936", lonely))
+        text = "\n".join(p.text for p in Document(str(lonely / "NPA9936 New Cover.docx")).paragraphs)
+        self.assertIn("NPA9936", text)
+        self.assertNotIn("NPAXXXX", text)
+        self.assertIn("TABULAR REPORT", text)
+        self.assertIn("started from the generic cover (NPA9936 filled in)", " ".join(generic.document_notes))
 
     def test_project_startup_keeps_existing_documents_and_skips_without_final(self) -> None:
         root = self._case_dir() / "NPA9984 Project"
