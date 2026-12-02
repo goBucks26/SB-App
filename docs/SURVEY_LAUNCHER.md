@@ -489,7 +489,10 @@ Other tools reuse existing archive conventions when present:
 - Open-End Coder prefers existing `Open Ends` or `OEs` folders. It creates a
   project-local `*.oe_session.sqlite` database there, preserves assignments by
   `Survnum` (or another confirmed unique key), and exports a new
-  `*.OE-coded.csv` without modifying the imported datafile.
+  coded CSV without modifying the imported datafile: by default
+  `Data\<data name>-OEcoded.csv` (`NPA3887.csv` -> `Data\NPA3887-OEcoded.csv`).
+  The other open-end outputs (WinCross table, audit, codebook) stay in
+  `Data\Partial\OEs`.
 - Table Merger and Quota Checker use `Data` as their working location.
 - Trend tables update `Job\NPA####.job` (see [Trend tables](#trend-tables)).
 - TOMAS uses `Qst\Spanish Ver`.

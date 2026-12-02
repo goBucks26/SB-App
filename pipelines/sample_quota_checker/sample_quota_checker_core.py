@@ -365,7 +365,8 @@ def find_launch_inputs(data_dir: Path | str | None, survey_id: str = "") -> tupl
         sample = csvs.get(f"npa{number}")
     if sample is None and number:
         plain = [p for stem, p in csvs.items()
-                 if stem.startswith(f"npa{number}") and not stem.startswith(f"npa{number}ts")]
+                 if stem.startswith(f"npa{number}") and not stem.startswith(f"npa{number}ts")
+                 and "oecoded" not in stem and "oe-coded" not in stem]  # the Open-End Coder's output
         sample = max(plain, key=lambda p: p.stat().st_mtime) if plain else None
     return quota, sample
 

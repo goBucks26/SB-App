@@ -318,7 +318,7 @@ def run(spec: dict, knowledge_records: list[dict] | None = None):
 
 # --- Planning a job from its project folder ------------------------------------
 
-DATA_EXCLUDE = ("quota", "codelist", "codebook", ".oe-coded", "audit", "mapping", "weight", "_append")
+DATA_EXCLUDE = ("quota", "codelist", "codebook", ".oe-coded", "-oecoded", "audit", "mapping", "weight", "_append")
 
 
 def find_data_file(project_root: Path, survey_id: str) -> Path | None:

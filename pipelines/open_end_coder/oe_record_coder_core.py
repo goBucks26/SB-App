@@ -2279,7 +2279,7 @@ def suggest_latest_data_file(project_root: Path | None, work_dir: Path | None) -
         )
     if work_dir is not None:
         roots.append(work_dir)
-    excluded = ("quota", "codelist", "codebook", ".oe-coded", "audit", "mapping")
+    excluded = ("quota", "codelist", "codebook", ".oe-coded", "-oecoded", "audit", "mapping")
     candidates: list[Path] = []
     seen: set[Path] = set()
     for root in roots:

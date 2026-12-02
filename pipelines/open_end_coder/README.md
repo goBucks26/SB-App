@@ -2,7 +2,7 @@
 
 The production Open-End Coder assigns final codes to specific respondent rows
 using `Survnum` or another user-confirmed unique key. The imported survey file
-is read-only. The primary output is a new `*.OE-coded.csv` with only the
+is read-only. The primary output is a new `Data\<data name>-OEcoded.csv` with only the
 applicable `cN_1..3` values changed.
 
 ## Project State
