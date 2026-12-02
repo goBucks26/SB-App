@@ -39,19 +39,21 @@ class NextPendingTests(unittest.TestCase):
 
 
 class OutputFolderTests(unittest.TestCase):
-    def test_the_coded_csv_defaults_to_the_oes_folder_not_beside_the_data(self) -> None:
+    def test_the_coded_csv_defaults_to_data_named_after_the_survey_data(self) -> None:
         from types import SimpleNamespace
         from unittest import mock
 
         oes = Path("C:/Job/Data/Partial/OEs")
         app = gui.RecordCoderApp.__new__(gui.RecordCoderApp)
         app.session = SimpleNamespace(path=oes / "NPA3889.oe_session.sqlite")
-        app.context = SimpleNamespace(work_dir=oes)
+        app.context = SimpleNamespace(work_dir=oes, project_root=None)
         app.export_var = SimpleNamespace(value="", set=lambda v: setattr(app.export_var, "value", v))
         with mock.patch.dict("os.environ", {"SURVEY_PLATFORM_TEST_RUN": ""}):
             app._set_default_export(Path("C:/Job/Data/NPA3889.csv"))
-            self.assertEqual(Path(app.export_var.value), oes / "NPA3889.OE-coded.csv")
-            self.assertEqual(app._oe_folder(), oes)  # the WinCross table, audit and codebook too
+            self.assertEqual(Path(app.export_var.value), Path("C:/Job/Data/NPA3889-OEcoded.csv"))
+            app._set_default_export(Path("C:/Job/Data/Partial/NPA3889PT.csv"))  # the job's Data, not Partial
+            self.assertEqual(Path(app.export_var.value), Path("C:/Job/Data/NPA3889PT-OEcoded.csv"))
+            self.assertEqual(app._oe_folder(), oes)  # the WinCross table, audit and codebook stay in OEs
 
 
 class ImportCodesTests(unittest.TestCase):
@@ -92,6 +94,54 @@ class ImportCodesTests(unittest.TestCase):
             app.import_codes()
         app.load_codelist.assert_not_called()
         app.import_wincross_codebook.assert_not_called()
+
+
+class ClaudeRunnerTests(unittest.TestCase):
+    def test_the_header_runner_runs_while_claude_is_coding(self) -> None:
+        import tempfile
+        import tkinter as tk
+        from tkinter import ttk
+        from types import SimpleNamespace
+        from unittest import mock
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"no display: {exc}")
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        app = gui.RecordCoderApp.__new__(gui.RecordCoderApp)
+        app.root = root
+        app.runner = gui.brand.Runner(gui.brand.add_header(root, "Open-End Coder"))
+        app.refresh_all = mock.Mock()
+        app.show_split_summary = mock.Mock()
+        process = SimpleNamespace(code=None)
+        process.poll = lambda: process.code
+        review = SimpleNamespace(claude_cli=lambda: "claude", run_claude=lambda cli, prepared: process,
+                                 review_state=lambda folder, since: "imported")
+        folder = Path(tempfile.mkdtemp())
+        prepared = SimpleNamespace(mode="scratch", questions={"q6": 3}, notes=[], prompt="/oe-review x", folder=folder)
+        scheduled = []
+        with mock.patch.object(root, "after", side_effect=lambda _ms, callback: scheduled.append(callback)):
+            app.show_claude_review(prepared, review)
+
+            def buttons(widget):
+                for child in widget.winfo_children():
+                    if isinstance(child, ttk.Button):
+                        yield child
+                    yield from buttons(child)
+
+            run = next(b for b in buttons(root) if b.cget("text") == "Run with Claude")
+            run.invoke()
+            self.assertTrue(app.runner.running)
+            self.assertEqual(app.runner.text.cget("text"), "Claude is coding")
+            scheduled.pop(0)()  # still coding
+            self.assertTrue(app.runner.running)
+            process.code = 0
+            scheduled.pop(0)()  # done
+        self.assertFalse(app.runner.running)
+        self.assertEqual(str(run.cget("state")), "normal")
+        app.show_split_summary.assert_called_once()
 
 
 class RecordCoderGuiHelpersTests(unittest.TestCase):

@@ -199,7 +199,8 @@ class RecordCoderApp:
     def _build_ui(self) -> None:
         brand.apply_theme(self.root)
         brand.set_app_icon(self.root, "open_end_coder")
-        brand.add_header(self.root, 'Open-End Coder', 'Code open-end responses record by record')
+        header_strip = brand.add_header(self.root, 'Open-End Coder', 'Code open-end responses record by record')
+        self.runner = brand.Runner(header_strip)  # runs while Claude is coding
         launch_paths.add_test_run_banner(self.root)
         outer = ttk.Frame(self.root, padding=10)
         outer.pack(fill=tk.BOTH, expand=True)
@@ -898,14 +899,22 @@ class RecordCoderApp:
                 return
             run_button.config(state="disabled")
             status_var.set(f"Claude is coding... (log: {prepared.folder / 'claude run.log'})")
+            self._claude_runs = getattr(self, "_claude_runs", 0) + 1
+            self.runner.start("Claude is coding")
 
             def poll() -> None:
                 code = process.poll()
                 if code is None:
-                    window.after(3000, poll)
+                    # On the main window, so the runner stops even if this window was closed.
+                    self.root.after(3000, poll)
+                    return
+                self._claude_runs -= 1
+                if self._claude_runs <= 0:  # another review window's run may still be going
+                    self.runner.stop()
+                self.refresh_all()
+                if not window.winfo_exists():
                     return
                 run_button.config(state="normal")
-                self.refresh_all()
                 if code != 0:
                     status_var.set(f"Claude stopped with exit code {code}; see the log in the review folder.")
                     return
@@ -928,7 +937,7 @@ class RecordCoderApp:
                     return
                 self.show_split_summary(prepared.folder, parent=window)
 
-            window.after(3000, poll)
+            self.root.after(3000, poll)
 
         def refresh() -> None:
             self.refresh_all()
@@ -1864,12 +1873,21 @@ class RecordCoderApp:
         return launch_paths.test_folder(folder)
 
     def _set_default_export(self, source_path: Path) -> None:
-        name = f"{source_path.stem}.OE-coded.csv"
-        # In the OEs folder with the other open-end outputs, not beside the survey data.
-        self.export_var.set(str(self._oe_folder(source_path.parent) / name))
+        """The coded CSV goes to the job's Data folder as <data name>-OEcoded.csv
+        (NPA3887.csv -> Data\\NPA3887-OEcoded.csv; inside PlatformTest on a test run)."""
+        name = f"{source_path.stem}-OEcoded.csv"
+        self.export_var.set(str(launch_paths.test_folder(self._data_folder(source_path)) / name))
+
+    def _data_folder(self, source_path: Path) -> Path:
+        """The job's Data folder: the launcher's project Data, else the nearest folder
+        named Data above the survey data, else the survey data's own folder."""
+        project_root = getattr(self.context, "project_root", None)
+        if project_root is not None and (Path(project_root) / "Data").is_dir():
+            return Path(project_root) / "Data"
+        return next((p for p in source_path.parents if p.name.casefold() == "data"), source_path.parent)
 
     def browse_export(self) -> None:
-        current = Path(self.export_var.get()) if self.export_var.get().strip() else Path.cwd() / "OE-coded.csv"
+        current = Path(self.export_var.get()) if self.export_var.get().strip() else Path.cwd() / "OEcoded.csv"
         picked = filedialog.asksaveasfilename(
             title="Export Coded CSV",
             initialdir=launch_paths.save_dir(APP, self.export_var.get()) or str(current.parent),
