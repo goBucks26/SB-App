@@ -322,9 +322,11 @@ class BuildResult:
     renamed: int = 0  # distinct names swapped
     extended: list[str] = field(default_factory=list)  # glossary lines whose TIMESERIES list now has this wave
     not_extended: list[str] = field(default_factory=list)  # ...that would have, but read a column not asked
+    weight_line: str = ""  # this wave's "if timeseries(N) assign WEIGHT = (1)", when added
 
     def report(self) -> str:
         blocks = [
+            ("This wave's weight placeholder", [self.weight_line] if self.weight_line else []),
             (f"Tables from the prior job, adapted ({len(self.matched)})", self.matched),
             (f"New tables from Table Gen ({len(self.new)})", self.new),
             (f"Prior tables kept beside the table they followed ({len(self.kept)})", self.kept),
@@ -422,11 +424,34 @@ def build_job(prior_text: str, table_gen_text: str, mapping: JobMapping,
         section = _section_name(header)
         if section in ("GLOSSARY", "BANNERS"):
             body = rename_lines(body, section)
+        if section == "GLOSSARY" and waves is not None:
+            body, result.weight_line = add_current_weight(body, waves[1], newline)
         elif section == "TABLES":
             body = _build_tables(body, table_gen_text, mapping, defined, newline, result)
         pieces.append(header + body)
     result.text = "".join(pieces)
     return result
+
+
+def add_current_weight(glossary: str, wave: int, newline: str) -> tuple[str, str]:
+    """The glossary with "if timeseries(<wave>) assign WEIGHT = (1)" after its DECLARE
+    lines (a weight of 1 for this wave until it is weighted), and the line added;
+    unchanged, with "", when the glossary already assigns this wave's WEIGHT."""
+    existing = re.compile(rf"^\s*if\s+timeseries\s*\(\s*{wave}\s*\)\s+assign\s+WEIGHT\s*=", re.IGNORECASE)
+    lines = split_lines(glossary, keepends=True)
+    if any(existing.match(line) for line in lines):
+        return glossary, ""
+    declares = [index for index, line in enumerate(lines) if line.lstrip().upper().startswith("DECLARE")]
+    # The first run of DECLARE lines; one further down (a later section's) is not the block.
+    declares = [index for offset, index in enumerate(declares) if index == declares[0] + offset]
+    indent = re.match(r"[ \t]*", lines[declares[-1]]).group(0) if declares else " "
+    added = f"{indent}if timeseries({wave}) assign WEIGHT = (1)"
+    position = declares[-1] + 1 if declares else 0
+    if position and not lines[position - 1].endswith(("\n", "\r")):
+        lines[position - 1] += newline
+    insert = [f"{indent}{newline}", added + newline] if declares else [added + newline]
+    lines[position:position] = insert
+    return "".join(lines), added.strip()
 
 
 def _build_tables(body: str, table_gen_text: str, mapping: JobMapping, defined: frozenset[str],

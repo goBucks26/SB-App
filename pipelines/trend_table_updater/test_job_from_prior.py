@@ -197,6 +197,26 @@ class JobFromPriorTests(unittest.TestCase):
         without = build_job(prior, TABLE_GEN, mapping())
         self.assertIn(" IF TIMESERIES (8-11) AND Q8 (5)", section(without.text, "GLOSSARY"))
 
+    def test_build_gives_this_wave_a_weight_of_one_after_the_declarations(self) -> None:
+        prior = PRIOR.replace(
+            " DECLARE VOTESPLIT:1,X:1,Y:1,FILEPTY:1,AVAIL:1=0\r\n",
+            " DECLARE VOTESPLIT:1,X:1,Y:1,FILEPTY:1,AVAIL:1=0\r\n DECLARE WEIGHT:12\r\n \r\n"
+            " if timeseries(11) assign WEIGHT = (1)\r\n if timeseries(11) assign WEIGHT = 3880_WEIGHT\r\n",
+        )
+        result = build_job(prior, TABLE_GEN, mapping(), waves=(11, 12))
+        glossary = section(result.text, "GLOSSARY")
+        self.assertIn(" DECLARE WEIGHT:12\r\n \r\n if timeseries(12) assign WEIGHT = (1)\r\n \r\n"
+                      " if timeseries(11) assign WEIGHT = (1)\r\n if timeseries(11) assign WEIGHT = 3880_WEIGHT\r\n",
+                      glossary)
+        self.assertEqual(result.weight_line, "if timeseries(12) assign WEIGHT = (1)")
+        self.assertIn("if timeseries(12) assign WEIGHT = (1)", result.report())
+
+        again = build_job(result.text, TABLE_GEN, mapping(), waves=(11, 12))  # already there: not added twice
+        self.assertEqual(section(again.text, "GLOSSARY").count("timeseries(12) assign WEIGHT"), 1)
+        self.assertEqual(again.weight_line, "")
+        self.assertNotIn("assign WEIGHT", section(build_job(prior, TABLE_GEN, mapping()).text, "GLOSSARY")
+                         .replace("timeseries(11) assign WEIGHT", ""))  # no waves given: nothing added
+
     def test_table_gen_file_fences_and_section_are_dropped(self) -> None:
         tables = table_gen_tables(TABLE_GEN)
         self.assertEqual([t.name for t in tables], ["TQ1", "TQ2", "TQ3", "TQ4", "TQ5", "TQ4/5", "TQ8", "TQ9"])
