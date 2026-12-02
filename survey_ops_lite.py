@@ -35,6 +35,8 @@ from survey_launcher_core import (
     record_tool_launch,
     remember_project,
     resolve_tool_entry,
+    TOOL_BY_KEY,
+    run_daily_quota_check,
     run_prelim_qc,
     run_project_startup,
     run_table_gen,
@@ -573,6 +575,44 @@ class SurveyLauncherApp:
                                   clear_oe_codes=bool(self.clear_oe_codes_var.get()))
         self.root.wait_window(dialog)
         self._refresh_steps()
+        if dialog.new_data is not None:
+            self.run_daily_checks(context)
+
+    def run_daily_checks(self, context: ProjectContext) -> None:
+        """After a day's data: Preliminary QC every time, and the quota check once its
+        columns are confirmed (a Run Check in the Quota Checker). One popup sums up both."""
+        self.status_var.set("Running the daily checks (Preliminary QC, quota check)...")
+        self.root.config(cursor="watch")
+        self.root.update_idletasks()
+        lines: list[str] = []
+        buttons = []
+        try:
+            try:
+                report_path, counts, _inputs = run_prelim_qc(
+                    context, app_root=self.app_root, test_run=bool(self.test_run_var.get()))
+            except Exception as exc:
+                lines.append(f"Preliminary QC failed: {exc}")
+            else:
+                found = sum(counts.values())
+                qc_line = (f"Preliminary QC: {counts.get('Critical', 0)} critical, {counts.get('Major', 0)} major, "
+                           f"{counts.get('Minor', 0)} minor" if found else "Preliminary QC: no issues")
+                lines.append(qc_line)
+                self.log(f"{qc_line}. Report: {report_path}")
+                if found:
+                    buttons.append(("View QC", lambda: self.show_qc_results(context, report_path.parent)))
+            quota = run_daily_quota_check(context, app_root=self.app_root)
+            lines += ["", quota.get("message", "")] + [f"  {line}" for line in quota.get("lines", [])]
+            self.log(quota.get("message", ""))
+            for line in quota.get("lines", []):
+                self.log(f"Quota: {line}")
+            tool = TOOL_BY_KEY.get("quota_checker")
+            if tool is not None and quota.get("status") in {"ran", "not_confirmed", "failed"}:
+                buttons.append(("Open Quota Checker", lambda: self.open_tool(tool)))
+        finally:
+            self.root.config(cursor="")
+        self._refresh_steps()
+        self.status_var.set("Daily checks done")
+        self._result_dialog("Daily checks", "\n".join(lines).strip(), buttons)
 
     def _require_context(self) -> ProjectContext | None:
         fields_changed = (

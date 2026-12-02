@@ -234,6 +234,14 @@ Browse, then Add Files. Files are copied, never moved.
   happens right after unzipping, before the codes are cleared and the trend merge
   reruns. The file keeps its encoding and line endings; the log says how many
   cells changed.
+- **Daily checks**: when the Add data window closes after bringing in a day's
+  data, the launcher runs Preliminary QC (every time) and the quota check, then
+  shows one "Daily checks" popup (View QC, Open Quota Checker). The quota check
+  runs only once its columns are confirmed: open the Quota Checker, check its
+  guesses (Review / Edit Quotas), and Run Check; that saves the column mapping,
+  and later days use it (`pipelines\sample_quota_checker\quota_daily.py`, in its
+  own Python process). Day 1, before that, it is skipped with a note; a confirmed
+  column the new data no longer has stops it with a message instead of guessing.
 - **Clear input OE codes** (a checkbox under Test run in the launcher's Survey
   box, remembered between sessions): when on, the new `NPA####.csv` has its
   open-end code columns blanked right after unzipping, before the trend merge

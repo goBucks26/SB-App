@@ -478,6 +478,9 @@ class DataIntakeDialog(tk.Toplevel):
         self.log = log or (lambda _message: None)
         # The launcher's "Clear input OE codes": blank the day's open-end codes on unzip.
         self.clear_oe_codes = clear_oe_codes
+        # The day's new NPA####.csv, once a zip brought one in: the launcher then runs
+        # the daily checks (Preliminary QC, and the quota check once confirmed).
+        self.new_data: Path | None = None
         self.chosen: dict[str, Path | None] = {target.key: None for target in TARGETS}
         self.labels: dict[str, tk.StringVar] = {}
 
@@ -663,6 +666,8 @@ class DataIntakeDialog(tk.Toplevel):
                 self.log(f"Data zip: removed quotes, commas and line breaks from {changed} cell(s) in {new_data.name}")
                 if changed:
                     summary += f"\nRemoved quotes, commas and line breaks from {changed} cell(s)"
+        if new_data is not None:
+            self.new_data = new_data
         if new_data is not None and self.clear_oe_codes:
             # Before the trend merge reruns, so the merged data has empty codes too.
             try:

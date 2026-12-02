@@ -124,6 +124,43 @@ class SampleQuotaCheckerTests(unittest.TestCase):
         self.assertEqual(find_launch_inputs(data, "NPA9999")[1].name, "NPA9999PT.csv")  # by the job number, not ts
         self.assertEqual(find_launch_inputs(None, "NPA9999"), (None, None))
 
+    def test_daily_check_runs_only_once_the_columns_are_confirmed(self) -> None:
+        import shutil
+
+        from quota_daily import run_daily_quota_check
+
+        data = THIS_DIR / ".tmp_tests" / "daily_job" / "Data"
+        shutil.rmtree(data.parent, ignore_errors=True)
+        data.mkdir(parents=True)
+        self.addCleanup(lambda: shutil.rmtree(data.parent, ignore_errors=True))
+        store = data.parent / "settings.json"
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Quotas"
+        for col, value in enumerate(["Region", "Region Code", "Men", "Women", "Total"], start=1):
+            ws.cell(3, col).value = value
+        for col, value in enumerate(["North", 1, 1, 2, 3], start=1):
+            ws.cell(4, col).value = value
+        quota = data / "NPA9997 Quotas.xlsx"
+        wb.save(quota)
+        sample = data / "NPA9997.csv"
+        sample.write_text("regioncode,gendergrp\n1,1\n1,1\n1,2\n", encoding="utf-8")
+
+        day1 = run_daily_quota_check(data, "NPA9997", store_path=store)
+        self.assertEqual(day1.status, "not_confirmed")  # no Run Check yet
+
+        save_mapping(quota, sample, {"region": "regioncode", "gender": "gendergrp"}, store_path=store)
+        later = run_daily_quota_check(data, "NPA9997", store_path=store)
+        self.assertEqual(later.status, "ran")
+        self.assertIn("n=3", later.message)
+        self.assertIn("Base cells: 1 open, 0 full, 1 over", later.lines)  # Men 2 of 1, Women 1 of 2
+        self.assertIn("Over: North | Men (2 of 1)", later.lines)
+
+        save_mapping(quota, sample, {"region": "regioncode", "gender": "sex_gone"}, store_path=store)
+        broken = run_daily_quota_check(data, "NPA9997", store_path=store)
+        self.assertEqual(broken.status, "failed")  # a confirmed column the data no longer has
+        self.assertIn("sex_gone", broken.message)
+
     def test_window_builds_and_fills_its_inputs_from_the_launch(self) -> None:
         import os
         import shutil

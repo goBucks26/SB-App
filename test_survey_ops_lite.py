@@ -436,7 +436,29 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertTrue((root_dir / "Data" / "NPA9911 Working Codelist - Dynata.xlsx").exists())
         self.assertTrue(any("NPA9911.csv" in line for line in logged))
         self.assertTrue((root_dir / "Data" / "Partial" / "NPA9911 Stelson PA-10 Day 1.docx").exists())
+        self.assertEqual(dialog.new_data, root_dir / "Data" / "NPA9911.csv")  # the launcher's daily checks follow
         dialog.destroy()
+
+    def test_daily_quota_check_runs_in_its_own_process(self) -> None:
+        root = self._case_dir() / "NPA9910 Track"
+        (root / "Data").mkdir(parents=True)
+        context = core.ProjectContext.from_values("9910", root)
+        no_files = core.run_daily_quota_check(context)
+        self.assertEqual(no_files["status"], "no_files")
+        self._write_csv(root / "Data" / "NPA9910.csv", [["regioncode", "gendergrp"], ["1", "1"]])
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Quotas"
+        for col, value in enumerate(["Region", "Region Code", "Men", "Women", "Total"], start=1):
+            ws.cell(3, col).value = value
+        for col, value in enumerate(["North", 1, 2, 2, 4], start=1):
+            ws.cell(4, col).value = value
+        wb.save(root / "Data" / "NPA9910 Quotas.xlsx")
+        summary = core.run_daily_quota_check(context)  # a fresh pair: nothing confirmed yet
+        self.assertEqual(summary["status"], "not_confirmed")
+        self.assertIn("Run Check to confirm", summary["message"])
 
     def test_partial_day_document_counts_field_days(self) -> None:
         import data_intake

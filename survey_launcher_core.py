@@ -1410,6 +1410,33 @@ def run_table_gen(run: TableGenRun, *, app_root: Path = APP_ROOT) -> tuple[int, 
     return result.returncode, output
 
 
+def run_daily_quota_check(context: ProjectContext, *, app_root: Path = APP_ROOT, timeout: int = 300) -> dict:
+    """The Quota Checker's daily check on the job's live Data (quota_daily.py), in its own
+    Python process (the packaged launcher has no pandas). Returns its summary:
+    {"status": "ran" | "not_confirmed" | "no_files" | "failed", "message", "lines", ...}."""
+    script = app_root / "pipelines" / "sample_quota_checker" / "quota_daily.py"
+    data_dir = resolve_relative_directory(context.project_root, ("Data",))
+    if data_dir is None or not script.is_file():
+        return {"status": "no_files", "message": "Quota check skipped: no Data folder.", "lines": []}
+    command = [*python_command(), str(script), "--data-dir", str(data_dir), "--survey-id", context.survey_id]
+    try:
+        done = subprocess.run(
+            command, cwd=str(script.parent), capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "failed", "message": f"Quota check could not run: {exc}", "lines": []}
+    for line in reversed(done.stdout.strip().splitlines()):
+        try:
+            summary = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(summary, dict) and "status" in summary:
+            return summary
+    tail = (done.stderr or done.stdout).strip().splitlines()[-1:] or [f"exit code {done.returncode}"]
+    return {"status": "failed", "message": f"Quota check could not run: {tail[0]}", "lines": []}
+
+
 TREND_BACKUP_FOLDER = "Backups"
 
 
