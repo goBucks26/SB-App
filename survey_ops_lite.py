@@ -673,15 +673,33 @@ class SurveyLauncherApp:
         for note in notes:
             self.log(note)
 
+    STARTUP_POLL_MS = 300
+
     def run_project_startup(self, context: ProjectContext, tool: ToolSpec) -> None:
+        """Run Startup on a worker thread, so the header's runner animates while Word works."""
+        if any(label == tool.label for label, _process in self.running_tools):
+            self.status_var.set("Project Startup is already running.")
+            return
         self.status_var.set("Running Project Startup (Word saves the questionnaire PDF and empties Results)...")
-        self.root.update_idletasks()
+        job = BackgroundJob(lambda: run_project_startup(context, use_word=True))
+        self.running_tools.append((tool.label, job))
+        self._watch_tools()
+        self._await_project_startup(context, tool, job)
+
+    def _await_project_startup(self, context: ProjectContext, tool: ToolSpec, job: BackgroundJob) -> None:
+        if job.poll() is None:
+            self.root.after(self.STARTUP_POLL_MS, lambda: self._await_project_startup(context, tool, job))
+            return
+        self._watch_tools()  # stops the runner if nothing else is open
+        if job.error is not None:
+            self.status_var.set("Project Startup failed")
+            messagebox.showerror("Project Startup", f"Project startup failed:\n{job.error}")
+            return
+        result = job.result
         try:
-            result = run_project_startup(context, use_word=True)
             record_tool_launch(context, tool, context.project_root)
         except Exception as exc:
-            messagebox.showerror("Project Startup", f"Project startup failed:\n{exc}")
-            return
+            self.log(f"Could not record the Project Startup run: {exc}")
 
         for path in result.created_directories:
             self.log(f"Created folder: {path}")
