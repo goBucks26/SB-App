@@ -575,9 +575,16 @@ class RecordCoderApp:
                 self._load_key_choices(suggestion, silent=True)
                 self._set_default_export(suggestion)
         self.codelist_var.set(self.session.get_meta("codelist_path"))
+        # Codes still without labels get them from the saved code list (a session
+        # whose list was loaded before its data, or saved by an older version).
+        filled, problem = self.session.fill_labels_from_saved_codelist()
         self.refresh_all()
         if not quiet:
             self.status_var.set(f"Opened session: {self.session.path}")
+        if filled:
+            self.status_var.set(f"Opened session; filled {filled} code label(s) from {Path(self.codelist_var.get()).name}.")
+        if problem:
+            self.status_var.set(f"Opened session; code labels not filled: {problem}.")
 
     def open_session(self) -> None:
         initial = self.session.path.parent if self.session is not None else (self.context.work_dir or Path.home())
@@ -670,6 +677,8 @@ class RecordCoderApp:
                 else "."
             )
         )
+        if summary.codelist_problem:
+            messagebox.showwarning("Code list not applied", f"Code labels were not filled: {summary.codelist_problem}.")
 
     def import_codes(self) -> None:
         """Import Codes: a working code list (.xlsx/.xlsm/.csv, every question) or a

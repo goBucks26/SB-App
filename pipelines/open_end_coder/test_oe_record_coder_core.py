@@ -567,6 +567,30 @@ class RecordCoderCoreTests(unittest.TestCase):
             self.assertEqual(item.label, "Health care costs")
             self.assertEqual(item.supercategory, "HEALTH CARE")
 
+    def test_blank_labels_fill_from_the_saved_codelist_and_a_missing_list_is_reported(self) -> None:
+        with local_tmp() as temp:
+            rows = sample_rows()
+            rows[0]["c16_1"] = "500"
+            source = write_csv(temp / "data.csv", rows)
+            codelist = write_csv(
+                temp / "codes.csv",
+                [{"question_col": "q16", "code": "500", "label": "Health care costs", "supercategory": ""}],
+            )
+            with core.CodingSession(temp / "coding.sqlite") as session:
+                session.import_data(source)  # no code list yet: 500 has no label
+                session.set_meta("codelist_path", str(codelist))  # saved, as by an earlier load
+                question = session.questions()[0]
+                self.assertEqual(session.get_code(question.id, "500").label, "")
+                self.assertEqual(session.fill_labels_from_saved_codelist(), (1, ""))
+                self.assertEqual(session.get_code(question.id, "500").label, "Health care costs")
+                self.assertEqual(session.fill_labels_from_saved_codelist(), (0, ""))  # nothing left to fill
+
+                session.upsert_code(question.id, "501", label="")
+                codelist.unlink()
+                filled, problem = session.fill_labels_from_saved_codelist()
+            self.assertEqual(filled, 0)
+            self.assertIn("codes.csv was not found", problem)
+
     def test_codelist_preserves_conflicts_by_default_and_can_overwrite(self) -> None:
         with local_tmp() as temp:
             source = write_csv(temp / "data.csv", sample_rows())

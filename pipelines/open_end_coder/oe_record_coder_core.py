@@ -119,8 +119,10 @@ class ImportSummary:
     source_changed_response_count: int
     preserved_override_count: int
     changed_override_count: int
-    # Labels filled from the session's saved code list after the import (see import_data).
+    # Labels filled from the session's saved code list after the import, and why it
+    # could not be read if it could not (see fill_labels_from_saved_codelist).
     codelist_labels_filled: int = 0
+    codelist_problem: str = ""
 
 
 @dataclass(frozen=True)
@@ -910,6 +912,7 @@ class CodingSession:
                     ),
                 ),
             )
+        filled, problem = self.fill_labels_from_saved_codelist()
         return ImportSummary(
             dataset_id=dataset_id,
             source_path=source_path,
@@ -921,24 +924,38 @@ class CodingSession:
             source_changed_response_count=source_changed_responses,
             preserved_override_count=preserved_overrides,
             changed_override_count=changed_overrides,
-            codelist_labels_filled=self._reapply_saved_codelist(),
+            codelist_labels_filled=filled,
+            codelist_problem=problem,
         )
 
-    def _reapply_saved_codelist(self) -> int:
-        """Apply the session's code list again after an import, filling labels only.
+    def fill_labels_from_saved_codelist(self) -> tuple[int, str]:
+        """Fill blank code labels from the session's saved code list.
 
         The data creates its codes without labels. A code list loaded before the
         first import matched no questions, and one loaded earlier does not know
-        codes a new wave adds, so its labels are filled in now. Labels already
-        in the session are kept (differences are left for Import Codes to show).
-        Returns the number of labels filled."""
+        codes a new wave adds, so after an import (and when a session opens) any
+        blank label is filled from the list. Labels already in the session are
+        kept (differences are left for Import Codes to show).
+
+        Returns (labels filled, problem): problem is "" or why the list could not
+        be read, e.g. it is open in Excel."""
         saved = self.get_meta("codelist_path")
-        if not saved or not Path(saved).is_file():
-            return 0
+        if not saved:
+            return 0, ""
+        blank = self.connection.execute(
+            "SELECT 1 FROM codes WHERE active=1 AND TRIM(label)='' LIMIT 1"
+        ).fetchone()
+        if blank is None:
+            return 0, ""
+        path = Path(saved)
+        if not path.is_file():
+            return 0, f"the saved code list {path.name} was not found"
         try:
-            return self.load_codelist(Path(saved)).filled_label_count
-        except (ValueError, OSError):
-            return 0
+            return self.load_codelist(path).filled_label_count, ""
+        except PermissionError:
+            return 0, f"{path.name} could not be read; close it in Excel and use Import Codes"
+        except (ValueError, OSError) as exc:
+            return 0, f"{path.name} could not be read: {exc}"
 
     def questions(self) -> list[QuestionInfo]:
         rows = self.connection.execute(
