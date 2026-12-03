@@ -1,8 +1,11 @@
 # SurveyPlatform agent handoff
 
-Status date: 2026-10-21 (America/New_York)  
+Status date: 2026-12-03 (America/New_York)  
 Authoritative project: `C:\Users\normi\venv\SurveyPlatform`  
-Git branch: `main` (see `git log` for the current head)
+Git remote: `https://github.com/goBucks26/SB-App` (moved from `ogwynn123/SB-App`
+on 2026-12-03; the old address redirects)  
+Git branch: `main` (see `git log` for the current head)  
+Setting up a new PC: [`docs\SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)
 
 This document is the continuation context for another coding agent. It combines
 the stable project documentation with the workflow decisions established during
@@ -10,7 +13,8 @@ the current working session. Read this before changing any pipeline behavior.
 
 ## Fast start for the next agent
 
-1. Work from `C:\Users\normi\venv\SurveyPlatform`.
+1. Work from the SurveyPlatform clone (`C:\Users\normi\venv\SurveyPlatform` on
+   the original PC; on another PC, wherever `docs\SETUP_GUIDE.md` put it).
 2. Run `git status --short` before editing. If the tree has uncommitted user
    work, do not reset, revert, clean, or overwrite it.
 3. Treat this packaged `SurveyPlatform` directory as the authoritative control
@@ -36,7 +40,13 @@ Suggested continuation prompt:
 
 ## Repository state
 
-As of 2026-10-21 all handoff work is committed on `main` (no remote), split by
+As of 2026-12-03 everything is committed on `main` and pushed to
+`goBucks26/SB-App`, with tags `v0.1.0` and `v0.1.1`. Built EXEs (`**/dist/`),
+`repository/`, `workspace/`, `*_settings.json` and `survey_tool_config.json` are
+git-ignored, so a fresh clone has no EXEs and no local settings: rebuild with
+`.\rebuild_apps.bat` (see the setup guide).
+
+History before December: as of 2026-10-21 all handoff work was committed on `main` (no remote), split by
 area: WinCross rules, trend updater, sheet merge, Auto Results, quota scraper
 and browser review, the local browser workbench, and this document. Old root
 scratch files were moved into the ignored `.tmp_archive/` folder; keep
@@ -51,6 +61,97 @@ The previous EXEs are in `.tmp_archive\exe_backup_20261021\`. The desktop
 shortcuts target each pipeline's normal `dist\` EXE.
 
 Still run `git status --short` before editing and preserve any user work.
+
+## Work since 2026-10-21 (to 2026-12-03)
+
+About 145 commits; `git log --since=2026-10-21` has the detail and
+`docs\SURVEY_LAUNCHER.md` is the current contract for every launcher step. In
+summary, by area:
+
+- **Survey Launcher** (`survey_ops_lite.py`, `survey_launcher_core.py`,
+  `project_status.py`): one phased step list (Setup: Project Startup, Table Gen,
+  Trend mapping, WinCross job; Fielding: Data, Quota check, Open ends,
+  Preliminary QC; Delivery: Weighting, Auto Results, Final deliverables). Each
+  row's status is read from the job's files; folded phases stay folded. There
+  is deliberately no "Next:" suggestion: the tools are used in no fixed order.
+  A **Test run** switch sends outputs to `PlatformTest\...` inside the job. The
+  header's running figure (`brand.Runner`) shows while an app or a long step
+  (Project Startup, Table Gen) runs.
+- **Project Startup**: makes the job's folders, copies the Final questionnaire
+  to `Job\Table Gen` and saves its PDF (Word), and creates the Tab, Trend
+  Tables, Trend Marginals (from `templates\`), Results (emptied by the Word
+  macro) and Cover documents. The Cover is copied from the client's previous
+  job and marked up (`cover_prep.py`); with none, it starts from
+  `templates\NPAXXXX Generic Cover.docx`. A job outside a year folder only
+  searches its sibling folders for an earlier cover.
+- **Table Gen** runs from the launcher; afterwards the fixed tables (Region,
+  Urbanicity, vote history, scores, Interview language `QLANG`, Interview type)
+  are removed when the data has none of their columns
+  (`check_static_tables`). Its questionnaire JSON is copied to `Data\Merge`.
+- **Trend mapping** (Table Merger) and **WinCross job**: Build Job
+  (`pipelines\trend_table_updater\job_from_prior.py`) makes this wave's `.job`
+  from the prior wave's job, the merge mapping and Table Gen's tables; extends
+  glossary `TIMESERIES` lists; adds `if timeseries(N) assign WEIGHT = (1)` after
+  the DECLAREs; adds the new wave to "Trend Table - " tables labelled
+  `PLACEHOLDER_DATE`; and sets the `.run` file so Run Tables opens on the plain
+  text report.
+- **Data** (Add Data, `data_intake.py`): copies the field report to `Reports`,
+  unzips the data zip into `Data` (`NPA####.csv`, `NPA#### Working Codelist -
+  Dynata.xlsx`), cleans `"`, `,` and in-cell line breaks, optionally clears the
+  input OE codes, makes the Day N partial, reruns the trend merge, then runs the
+  daily checks: Preliminary QC (on the trended data when there is any) and the
+  quota check.
+- **Quota Checker**: reads every quota block, judges on share of completes,
+  guesses columns from the questionnaire, finds its inputs in `Data`, and reads
+  Windows-encoded samples. The daily check (`quota_daily.py`) runs once a Run
+  Check has confirmed the columns. Both save the latest result to
+  `Job\.surveyplatform\quota_check.json`, shown in the Quota check row.
+- **Open-End Coder**: Run with Claude (the `/oe-review` skill in
+  `.claude\skills`) codes a job's open ends and imports the result; the header
+  runner shows while Claude codes. The coded CSV exports to
+  `Data\<data name>-OEcoded.csv`, Export Codebook to `Data\NPA#### Working
+  Codelist - OG.xlsx`; other outputs stay in `Data\Partial\OEs`.
+- **Preliminary QC** results show in a window (`qc_results.py`); View QC while
+  nothing it checked has changed.
+- **Weighting** (`pipelines\weighting`): WinCross-style balancing to the
+  weighting sheet's targets, 12-character weights, finds the trended data and
+  workbook when opened from the launcher.
+- **CSV handling**: every data read keeps rows whole (`csv` with
+  `newline=""`); only real line endings split lines (`split_lines`), never
+  `\x85` or U+2028.
+
+### Open items at handoff
+
+- **None of the 2026-12-02 changes has been through a real job end to end**
+  (generic cover, fixed-table check, Build Job weight line and plain-text
+  `.run`, Quota check row, OE export paths). Their unit tests pass. The demo
+  job for trying them is `Desktop\_\Survey Platform Demo\NPA3887pt`.
+- **Weighting setup for NPA3887**: the age codes in the setup are one band off
+  (18-44 should be `q101` codes 1-4). Not fixed.
+- **Weight column names**: the prior wave's file `NPA3880tsSB.csv` names its
+  weight `1_3880_WEIGHT` (from that job's sample balancing), but the job's
+  glossary line reads `3880_WEIGHT`. The merger keeps names as they are; check
+  the `if timeseries(11) assign WEIGHT = ...` line in WinCross.
+- **TOMAS EXE is stale** (Table Gen's compiler changed); rebuild it by name
+  (`py -3 rebuild_apps.py tomas`) if TOMAS is turned on.
+- The demo job's `NPA3887PT.job` still has stale QC-002..004 tables; the user
+  was handling those.
+- Open-end drafting: on NPA3887 a Claude recode matched the analysts' coding
+  about twice as well as the local drafter (`oe_draft_codelist.py`); prefer Run
+  with Claude for real jobs and keep the local drafter as the offline fallback.
+
+### Working conventions from the last sessions
+
+- The user ran every step of a test job themselves: ask before running tests,
+  rebuilds or scripts against job data; reading code and files is fine.
+- Real-job test outputs go to `Job\OG Clean\<id>pt` (e.g. `NPA3887pt`);
+  weighting tests to `Data\Partial\Weighting App Test`. Never move existing
+  outputs.
+- Commit on a short branch, `git merge --ff-only` into `main`, push `main`.
+- A change to a packaged app's source only reaches the user after
+  `py -3 rebuild_apps.py <app>` (close the app first, or it is skipped). An
+  app's `.spec` must list any data files it reads (icons, the runner's frames);
+  `pipelines\common\test_brand_icons.py` checks the runner's.
 
 ## Respondent identity rule
 
@@ -617,7 +718,12 @@ locked target document. Preserve the distinct diagnostics described above.
 
 ## Verification status at handoff
 
-All of these passed on 2026-10-21:
+On 2026-12-02 the suites touched that day passed: launcher 88, trend 35,
+quota 17, Open-End Coder 140, common 12. The whole set has not been rerun
+together since 2026-10-21; run `.\run_tests.bat --acceptance` first after
+taking over.
+
+These passed on 2026-10-21 (counts have grown since):
 
 | Area | Result |
 |---|---:|
@@ -671,6 +777,7 @@ test files to its `SUITES` table.
 
 ## Canonical supporting documents
 
+- `docs\SETUP_GUIDE.md` - setting up a new Windows PC, first run, troubleshooting
 - `README.md` - package overview, documentation index, workspaces, launchers, tests
 - `docs\CLI.md` - `survey_tool_cli.py` command reference
 - `docs\SURVEY_LAUNCHER.md` - daily launcher and project-folder contract

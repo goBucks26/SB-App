@@ -13,6 +13,7 @@ git-ignored.
 | Document | Covers |
 |---|---|
 | `README.md` (this file) | Entry points, workspaces, launchers, tests |
+| `docs\SETUP_GUIDE.md` | Setting up a new Windows PC: Python, packages, builds, Word macro, first run |
 | `AGENT_HANDOFF.md` | Pipeline behavior contracts, regression jobs, continuation notes |
 | `docs\CLI.md` | `survey_tool_cli.py` command reference |
 | `docs\REPOSITORY_STRUCTURE.md` | Archive vs repository vs workspace boundaries and folder layout |
