@@ -24,7 +24,8 @@ On a PC set up as below (steps 1–4), plus Inno Setup 6
 
 1. Commit your changes: the installer packs the committed code (`HEAD`).
 2. Build the apps: `.\rebuild_apps.bat`. A missing or stale EXE stops the
-   build; `--allow-stale` packs a stale one with a warning (TOMAS, for example).
+   build; `--allow-stale` packs a stale one with a warning. TOMAS is
+   deprecated and left out of the installer (EXEs and source).
 3. Build:
 
 ```powershell
@@ -49,7 +50,7 @@ on a Windows user account that has never had Python or the repo.
 | WinCross | Runs the `.job` files Table Gen and Build Job write | Installed and licensed separately |
 | OneDrive sync of the NPA Archive | Project Startup searches the archive for prior jobs and covers | The jobs must be synced locally, not only online |
 | Claude Code CLI (optional) | **Run with Claude** in the Open-End Coder | Without it the coder still works with the local drafter |
-| OpenAI API key (optional) | TOMAS calls OpenAI | Set `OPENAI_API_KEY` as a user environment variable |
+| OpenAI API key (optional) | Only TOMAS calls OpenAI; TOMAS is deprecated and off by default | Set `OPENAI_API_KEY` as a user environment variable |
 
 ## 2. Get the code
 

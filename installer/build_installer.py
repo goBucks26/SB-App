@@ -46,6 +46,10 @@ from packaged_apps import APPS, freshness  # noqa: E402
 STAGE = HERE / "build" / "stage"
 OUTPUT = HERE / "dist"
 ISS = HERE / "SurveyPlatform.iss"
+# Deprecated pipelines left out of the installer: neither their EXEs nor their source.
+# TOMAS is also off in the launcher by default (platform_features.tomas_enabled).
+EXCLUDED_APPS = {"tomas"}
+EXCLUDED_SOURCE = ("pipelines/thomas_in_a_box",)
 REQUIREMENTS = HERE / "requirements-installer.txt"
 
 # Left out of the private Python: the system's packages (pinned ones are
@@ -98,14 +102,16 @@ def stage_python(target: Path) -> Path:
 
 
 def check_python(python: Path) -> None:
-    imports = "import tkinter, docx, pdfplumber, pandas, numpy, openpyxl, rapidfuzz, openai, PIL, fastembed"
+    imports = "import tkinter, docx, pdfplumber, pandas, numpy, openpyxl, rapidfuzz, PIL, fastembed"
     subprocess.run([str(python), "-I", "-c", imports], check=True)
     log("Private Python imports every bundled package")
 
 
 def stage_code(target: Path) -> None:
     log("Exporting the committed code (git archive HEAD)")
-    archive = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=REPO, check=True, capture_output=True).stdout
+    excludes = [f":(exclude){path}" for path in EXCLUDED_SOURCE]
+    archive = subprocess.run(["git", "archive", "--format=tar", "HEAD", "--", ".", *excludes],
+                             cwd=REPO, check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(target, filter="data")
 
@@ -113,6 +119,9 @@ def stage_code(target: Path) -> None:
 def stage_exes(target: Path, allow_stale: bool = False) -> None:
     problems = []
     for app in APPS:
+        if app.key in EXCLUDED_APPS:
+            log(f"  Skipping {app.label} (deprecated)")
+            continue
         state = freshness(app)
         if state.status == "missing" or (state.status == "stale" and not allow_stale):
             problems.append(f"  {app.label}: {state.status} (py -3 rebuild_apps.py {app.key})")
