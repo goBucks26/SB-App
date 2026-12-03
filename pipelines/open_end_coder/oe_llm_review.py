@@ -275,6 +275,13 @@ def continue_export(session_path: Path, out: Path, *, spec: Path | None = None, 
                                     "status": response.import_status})
             if not fixed:
                 notes.append(f"{info.name}: no code list in the session yet; code day 1 from scratch first")
+            unlabelled = sorted((c for c, i in fixed.items() if not i["label"].strip()),
+                                key=lambda c: int(c) if c.isdigit() else 0)
+            if unlabelled:
+                shown = ", ".join(unlabelled[:8]) + (f" and {len(unlabelled) - 8} more" if len(unlabelled) > 8 else "")
+                notes.append(f"Warning: {info.name}: {len(unlabelled)} of {len(fixed)} codes have no label ({shown}). "
+                             "Claude cannot use a code without a label and will add new ones instead. "
+                             "Import the code list (Import Codes) before running.")
             if changed_coded:
                 notes.append(f"{info.name}: {changed_coded} coded responses changed in the source; check them in the Open-End Coder")
             name = info.name.lower()

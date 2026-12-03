@@ -548,6 +548,25 @@ class RecordCoderCoreTests(unittest.TestCase):
             self.assertEqual(item.supercategory, "HEALTH CARE")
             self.assertEqual(item.direction, "-")
 
+    def test_a_codelist_loaded_before_the_data_fills_its_labels_on_import(self) -> None:
+        with local_tmp() as temp:
+            rows = sample_rows()
+            rows[0]["c16_1"] = "500"  # a prior-wave code the data creates without a label
+            source = write_csv(temp / "data.csv", rows)
+            codelist = write_csv(
+                temp / "codes.csv",
+                [{"question_col": "q16", "code": "500", "label": "Health care costs", "supercategory": "Health Care"}],
+            )
+            with core.CodingSession(temp / "coding.sqlite") as session:
+                early = session.load_codelist(codelist)  # no questions yet: nothing to match
+                self.assertEqual((early.added_code_count, early.updated_code_count), (0, 0))
+                summary = session.import_data(source)
+                item = session.get_code(session.questions()[0].id, "500")
+
+            self.assertEqual(summary.codelist_labels_filled, 1)
+            self.assertEqual(item.label, "Health care costs")
+            self.assertEqual(item.supercategory, "HEALTH CARE")
+
     def test_codelist_preserves_conflicts_by_default_and_can_overwrite(self) -> None:
         with local_tmp() as temp:
             source = write_csv(temp / "data.csv", sample_rows())

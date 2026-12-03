@@ -659,8 +659,14 @@ class RecordCoderApp:
             f"{summary.new_response_count} new and {summary.source_changed_response_count} source-changed "
             f"responses; preserved {summary.preserved_override_count} overrides"
             + (
-                f"; flagged {summary.changed_override_count} source-changed override(s)."
+                f"; flagged {summary.changed_override_count} source-changed override(s)"
                 if summary.changed_override_count
+                else ""
+            )
+            + (
+                f"; filled {summary.codelist_labels_filled} label(s) from "
+                f"{Path(session.get_meta('codelist_path')).name}."
+                if summary.codelist_labels_filled
                 else "."
             )
         )
@@ -705,6 +711,16 @@ class RecordCoderApp:
             )
         except Exception as exc:
             messagebox.showerror("Code list import failed", str(exc))
+            return
+        if not session.questions():
+            # No data yet, so no questions to match: the list is remembered and
+            # applied when the data is imported (core.import_data).
+            self.status_var.set(f"{summary.source_path.name} saved; its labels are applied when you import the data.")
+            messagebox.showinfo(
+                "Code list saved",
+                f"No survey data has been imported yet, so {summary.source_path.name} has no questions to match.\n\n"
+                "It is saved with the session and its labels are filled in when you import the data.",
+            )
             return
         self.refresh_codebook()
         self.refresh_code_choices()

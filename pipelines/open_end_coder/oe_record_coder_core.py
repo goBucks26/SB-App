@@ -119,6 +119,8 @@ class ImportSummary:
     source_changed_response_count: int
     preserved_override_count: int
     changed_override_count: int
+    # Labels filled from the session's saved code list after the import (see import_data).
+    codelist_labels_filled: int = 0
 
 
 @dataclass(frozen=True)
@@ -919,7 +921,24 @@ class CodingSession:
             source_changed_response_count=source_changed_responses,
             preserved_override_count=preserved_overrides,
             changed_override_count=changed_overrides,
+            codelist_labels_filled=self._reapply_saved_codelist(),
         )
+
+    def _reapply_saved_codelist(self) -> int:
+        """Apply the session's code list again after an import, filling labels only.
+
+        The data creates its codes without labels. A code list loaded before the
+        first import matched no questions, and one loaded earlier does not know
+        codes a new wave adds, so its labels are filled in now. Labels already
+        in the session are kept (differences are left for Import Codes to show).
+        Returns the number of labels filled."""
+        saved = self.get_meta("codelist_path")
+        if not saved or not Path(saved).is_file():
+            return 0
+        try:
+            return self.load_codelist(Path(saved)).filled_label_count
+        except (ValueError, OSError):
+            return 0
 
     def questions(self) -> list[QuestionInfo]:
         rows = self.connection.execute(
