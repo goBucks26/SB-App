@@ -397,6 +397,118 @@ def trend_tables_status(context: ProjectContext) -> StatusItem:
     return StatusItem(key, label, DONE, f"Trend tables include wave {in_job} ({job.name} {_when(job)})", job, tool)
 
 
+# A weighted cell further than this from its target (in points) needs a look.
+WEIGHT_MISS_LIMIT_PTS = 1.0
+_REPORT_CACHE: dict[Path, tuple[float, tuple[dict[str, object], list[str]] | None]] = {}
+
+
+def _weight_report(report: Path) -> tuple[dict[str, object], list[str]] | None:
+    """(Summary measures, warnings) from a weighting report, re-read only when it changes."""
+    stamp = _mtime(report)
+    cached = _REPORT_CACHE.get(report)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    result: tuple[dict[str, object], list[str]] | None = None
+    try:
+        import openpyxl
+
+        workbook = openpyxl.load_workbook(report, read_only=True, data_only=True)
+        try:
+            measures = {str(row[0]): row[1] for row in workbook["Summary"].iter_rows(min_row=2, values_only=True)
+                        if row and row[0] is not None}
+            warnings = []
+            if "Warnings" in workbook.sheetnames:
+                warnings = [str(row[0]) for row in workbook["Warnings"].iter_rows(min_row=2, values_only=True)
+                            if row and row[0] not in (None, "None")]
+            result = (measures, warnings)
+        finally:
+            workbook.close()
+    except Exception:  # missing openpyxl, a locked or half-written report: show dates only
+        result = None
+    _REPORT_CACHE[report] = (stamp, result)
+    return result
+
+
+def _weighting_config(path: Path) -> dict:
+    try:
+        import json
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _number(value: object) -> float | None:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _weighting_variable_count(config: dict) -> int:
+    """Distinct data columns in the run's enabled blocks and manual targets. Workbook
+    titles can name one column twice (Sex and Men / Women are both q100)."""
+    names = [name for block in config.get("blocks", []) if isinstance(block, dict) and block.get("enabled")
+             for name in (block.get("rows"), block.get("cols"))]
+    names += [target.get("variable") for target in config.get("manual_targets", [])
+              if isinstance(target, dict) and target.get("enabled")]
+    variables = config.get("variables", {}) if isinstance(config.get("variables"), dict) else {}
+    columns = set()
+    for name in names:
+        if not name or name == "(total)":
+            continue
+        spec = variables.get(name, {})
+        column = str(spec.get("column") or "") if isinstance(spec, dict) else ""
+        columns.add((column or str(name)).casefold())
+    return len(columns)
+
+
+def weighting_status(context: ProjectContext) -> StatusItem:
+    """The newest weighting run in Data\\ (the Weighting app writes <data>_weight_report.xlsx
+    and <data>_weighting.json beside the data): when it ran and how many variables it
+    weighted on; Check when the data or targets changed after it ran, or it missed."""
+    key, label, tool = "weighting", "Weighting", "weighting"
+    data_dir = resolve_relative_directory(context.project_root, ("Data",))
+    report = _newest(_glob(data_dir, "*_weight_report.xlsx"))
+    if report is None:
+        return StatusItem(key, label, TODO, "Not run yet", None, tool)
+    stem = report.name[: -len("_weight_report.xlsx")]
+    config = _weighting_config(report.with_name(f"{stem}_weighting.json"))
+    targets = Path(str(config["targets_path"])) if config.get("targets_path") else None
+    when = _when(report)
+
+    data = next((p for p in (report.with_name(f"{stem}.csv"), report.with_name(f"{stem}.xlsx")) if p.is_file()), None)
+    changed = [p for p in (data, targets) if p is not None and _mtime(p) > _mtime(report) + 60]
+    if changed:
+        names = " and ".join(p.name for p in changed)
+        return StatusItem(key, label, ATTENTION,
+                          f"{names} changed after the last weighting ({when}); re-run", report, tool)
+
+    count = _weighting_variable_count(config)
+    summary = f"{when}: {count} variable{'' if count == 1 else 's'}" if count else when
+    read = _weight_report(report)
+    if read is None:
+        return StatusItem(key, label, DONE, summary, report, tool)
+    measures, warnings = read
+    miss = _number(measures.get("max_error_pts"))
+    converged = str(measures.get("converged", "True")).casefold() not in ("false", "0")
+
+    problems = []
+    if not converged:
+        problems.append("did not converge")
+    # "Blocks disagree on Sex: ..." is the usual reason a run cannot converge.
+    conflicts = [w.split(":", 1)[0].removeprefix("Blocks disagree on ") for w in warnings
+                 if w.startswith("Blocks disagree on ")]
+    if conflicts:
+        problems.append(f"blocks disagree on {', '.join(conflicts)} (Edit Targets)")
+    if miss is not None and miss > WEIGHT_MISS_LIMIT_PTS:
+        problems.append(f"a target missed by {miss:g} pts")
+    if problems:
+        return StatusItem(key, label, ATTENTION, f"{summary}; {', '.join(problems)} - see the report", report, tool)
+    return StatusItem(key, label, DONE, summary, report, tool)
+
+
 def deliverables_status(context: ProjectContext) -> StatusItem:
     kinds = ("Results", "Tab", "Cover")
     found = []
@@ -426,6 +538,7 @@ STATUS_READERS = (
     quota_status,
     open_end_status,
     qc_status,
+    weighting_status,
     deliverables_status,
 )
 

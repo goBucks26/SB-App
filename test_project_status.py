@@ -41,6 +41,61 @@ class ProjectStatusTests(unittest.TestCase):
         self.assertEqual(status["questionnaire"].state, ps.TODO)
         self.assertEqual(status["table_gen"].state, ps.TODO)
         self.assertEqual(status["merge"].state, ps.INFO)
+        self.assertEqual(status["weighting"].state, ps.TODO)
+        self.assertEqual(status["weighting"].tool_key, "weighting")
+
+    def _weighting_run(self, stamp: float, max_error: float = 0.033, warnings: tuple[str, ...] = ()) -> Path:
+        import json
+
+        import pandas as pd
+
+        data_dir = self.root / "Data"
+        targets = _touch(data_dir / "NPA9993 Weighting combos.xlsx", stamp - 100)
+        config = {
+            "targets_path": targets.as_posix(), "targets_sheet": "Weighting 2018",
+            "variables": {"Region": {"column": "regioncode"}, "Sex": {"column": "q100"},
+                          "Men / Women": {"column": "Q100"}, "Party": {"column": "party"},
+                          "EDU": {"column": "q102"}, "IMP": {"column": "q108"}},
+            "blocks": [{"rows": "Region", "cols": "Sex", "enabled": True},
+                       {"rows": "Party", "cols": "Men / Women", "enabled": True},  # q100 again
+                       {"rows": "Age", "cols": "Sex", "enabled": False}],
+            "manual_targets": [{"variable": "EDU", "enabled": True}, {"variable": "IMP", "enabled": False}],
+        }
+        _touch(data_dir / "NPA9993ts_weighting.json", stamp, json.dumps(config))
+        report = data_dir / "NPA9993ts_weight_report.xlsx"
+        measures = [("sample_filter", "timeseries(MAX) [timeseries (MAX) = 12]"), ("respondents", 400),
+                    ("converged", True), ("max_error_pts", max_error), ("at_cap", 0), ("efficiency_pct", 76.7)]
+        with pd.ExcelWriter(report) as writer:
+            pd.DataFrame(measures, columns=["Measure", "Value"]).to_excel(writer, sheet_name="Summary", index=False)
+            pd.DataFrame({"Warning": list(warnings) or ["None"]}).to_excel(writer, sheet_name="Warnings", index=False)
+        os.utime(report, (stamp, stamp))
+        return report
+
+    def test_weighting_shows_when_it_ran_and_how_many_variables(self) -> None:
+        _touch(self.root / "Data" / "NPA9993ts.csv", self.now - 900)
+        report = self._weighting_run(self.now - 500, warnings=("Sex within Age: no respondents in 'Refused | Men'",))
+
+        item = self._status()["weighting"]
+
+        self.assertEqual(item.state, ps.DONE)
+        self.assertEqual(item.path, report)
+        # Region, Sex (q100, also "Men / Women"), Party and EDU; Age and IMP are turned off.
+        self.assertEqual(item.summary, f"{ps._when(report)}: 4 variables")
+
+    def test_weighting_needs_a_look_when_data_changes_or_a_target_is_missed(self) -> None:
+        data = _touch(self.root / "Data" / "NPA9993ts.csv", self.now - 900)
+        self._weighting_run(self.now - 500, max_error=2.5,
+                            warnings=("Blocks disagree on Sex: Women is 53.00% in Sex within Region; 52.87% in ...",))
+        missed = self._status()["weighting"]
+        self.assertEqual(missed.state, ps.ATTENTION)
+        self.assertIn("a target missed by 2.5 pts", missed.summary)
+        self.assertIn("blocks disagree on Sex (Edit Targets)", missed.summary)
+
+        os.utime(data, (self.now, self.now))
+        changed = self._status()["weighting"]
+        self.assertEqual(changed.state, ps.ATTENTION)
+        self.assertIn("NPA9993ts.csv changed after the last weighting", changed.summary)
+        self.assertIn("re-run", changed.summary)
 
     def test_stale_inputs_need_attention(self) -> None:
         final = "NPA9993 Track Final 10.19.26.docx"
