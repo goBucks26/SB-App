@@ -61,9 +61,9 @@ class SurveyPipelineGuiTests(unittest.TestCase):
 
         self.assertEqual(len(jobs), 1)
         job = jobs[0]
-        extra = output / "Extra Outputs"  # everything but TABLES
+        extra = output / "Extra Outputs"  # everything but TABLES and JSON
         self.assertEqual(job.raw_out, extra / "NPA9999 FinalRAW.txt")
-        self.assertEqual(job.json_out, extra / "NPA9999 FinalJSON.json")
+        self.assertEqual(job.json_out, output / "NPA9999 FinalJSON.json")
         self.assertEqual(job.tables_out, output / "NPA9999 FinalTABLES.autogen.txt")
         self.assertEqual(job.banners_out, extra / "NPA9999 FinalBANNERS.autogen.txt")
         self.assertEqual(job.cover_out, extra / "NPA9999 FinalCOVER.autogen.docx")

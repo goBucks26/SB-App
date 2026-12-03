@@ -457,7 +457,7 @@ def find_inputs(project_root: Path, survey_id: str = "") -> QcInputs:
     if tables is None and table_gen.is_dir():
         tables = next(iter(sorted(table_gen.glob("*TABLES.autogen.txt"), key=lambda p: p.stat().st_mtime, reverse=True)), None)
     questionnaire = None
-    if table_gen.is_dir():  # Table Gen writes the JSON to its Extra Outputs subfolder (older jobs: Table Gen itself)
+    if table_gen.is_dir():  # Table Gen writes the JSON to Table Gen itself (Nov 2026 jobs: its Extra Outputs subfolder)
         jsons = [*table_gen.glob("*JSON.json"), *(table_gen / "Extra Outputs").glob("*JSON.json")]
         questionnaire = max(jsons, key=lambda p: p.stat().st_mtime, default=None)
     data_dir = project_root / "Data"

@@ -357,7 +357,7 @@ def open_end_columns(headers: list[str]) -> list[str]:
 
 def find_questionnaire(folders: list[Path]) -> Path | None:
     """The newest Table Gen questionnaire file (*JSON.json) in these folders or their
-    Extra Outputs subfolders (where Table Gen writes it)."""
+    Extra Outputs subfolders (where Nov 2026 jobs have it)."""
     found = [
         path for folder in folders if folder and folder.is_dir()
         for path in (*folder.glob("*JSON.json"), *(folder / "Extra Outputs").glob("*JSON.json"))

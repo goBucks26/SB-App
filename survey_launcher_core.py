@@ -1335,8 +1335,8 @@ TABLE_GEN_LOG = "Table Gen log.txt"
 
 def table_gen_folders(table_gen: Path | None) -> list[Path]:
     """Where Table Gen's files may be: Job\\Table Gen and its Extra Outputs
-    subfolder (RAW, JSON, BANNERS and COVER since Nov 2026; older jobs keep
-    them in Table Gen itself)."""
+    subfolder (RAW, BANNERS and COVER since Nov 2026; the JSON went there too
+    until Dec 2026, and is in Table Gen itself before and after)."""
     if table_gen is None:
         return []
     extra = resolve_relative_directory(table_gen, (TABLE_GEN_EXTRA_FOLDER,))
@@ -1346,8 +1346,8 @@ def table_gen_folders(table_gen: Path | None) -> list[Path]:
 @dataclass(frozen=True)
 class TableGenRun:
     """One Table Gen run: the final questionnaire (DOCX and its PDF) and every output.
-    TABLES goes in Job\\Table Gen, everything else in Job\\Table Gen\\Extra Outputs
-    (both inside PlatformTest during a test run)."""
+    TABLES and the questionnaire JSON go in Job\\Table Gen, everything else in
+    Job\\Table Gen\\Extra Outputs (both inside PlatformTest during a test run)."""
 
     docx: Path
     pdf: Path
@@ -1398,7 +1398,7 @@ def plan_table_gen(context: ProjectContext, *, test_run: bool = False) -> TableG
         pdf=pdf,
         tables=out / f"{stem}TABLES.autogen.txt",
         raw=extra / f"{stem}RAW.txt",
-        json=extra / f"{stem}JSON.json",
+        json=out / f"{stem}JSON.json",
         banners=extra / f"{stem}BANNERS.autogen.txt",
         cover=extra / f"{stem}COVER.autogen.docx",
         log=extra / TABLE_GEN_LOG,

@@ -1,6 +1,6 @@
 """Guess which data column and codes each quota reads, from the job's questionnaire.
 
-Table Gen's questionnaire JSON (Job\\Table Gen\\Extra Outputs\\*JSON.json) gives each
+Table Gen's questionnaire JSON (Job\\Table Gen\\*JSON.json; Extra Outputs on Nov 2026 jobs) gives each
 question's number, type (gender_binary, demographics_age, demographics_race_ethnicity,
 demographics_education, ...), text and answer codes. A quota category is matched to a
 question by those, and its label to answer codes:

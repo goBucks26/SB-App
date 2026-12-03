@@ -1546,11 +1546,11 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(run.tables, table_gen / "NPA9988 FinalTABLES.autogen.txt")
         self.assertEqual(run.output_dir, table_gen)
         self.assertEqual(
-            [run.raw, run.json, run.banners, run.cover, run.log],
-            [extra / "NPA9988 FinalRAW.txt", extra / "NPA9988 FinalJSON.json",
-             extra / "NPA9988 FinalBANNERS.autogen.txt", extra / "NPA9988 FinalCOVER.autogen.docx",
-             extra / "Table Gen log.txt"],
+            [run.raw, run.banners, run.cover, run.log],
+            [extra / "NPA9988 FinalRAW.txt", extra / "NPA9988 FinalBANNERS.autogen.txt",
+             extra / "NPA9988 FinalCOVER.autogen.docx", extra / "Table Gen log.txt"],
         )
+        self.assertEqual(run.json, table_gen / "NPA9988 FinalJSON.json")  # beside TABLES, not in Extra Outputs
         args = run.arguments()
         self.assertEqual(args[args.index("--json-out") + 1], str(run.json))
         self.assertIn("--ignore-config", args)
@@ -1558,7 +1558,7 @@ class SurveyLauncherTests(unittest.TestCase):
         test_run = core.plan_table_gen(context, test_run=True)
         self.assertEqual(test_run.docx, run.docx)  # inputs from the live folder
         self.assertEqual(test_run.tables, context.project_root / "PlatformTest" / "Job" / "Table Gen" / run.tables.name)
-        self.assertEqual(test_run.json.parent, context.project_root / "PlatformTest" / "Job" / "Table Gen" / "Extra Outputs")
+        self.assertEqual(test_run.json.parent, context.project_root / "PlatformTest" / "Job" / "Table Gen")
 
     def test_run_table_gen_runs_the_pipeline_without_a_window_and_keeps_a_log(self) -> None:
         context, table_gen = self._table_gen_job()

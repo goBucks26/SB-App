@@ -9,7 +9,7 @@ Processing logic remains inside each specialist application or pipeline module.
 |---|---|---|
 | Project Startup | launcher action | project root |
 | WinCross Job | launcher action (**Build Job**): builds `Job\NPA####.job` from the prior wave's job, the trend merge's mapping and Table Gen's tables, then adds the new wave to the trend tables; see [Build Job](#build-job) | `Job` |
-| WinCross Table Generator | launcher action (**Run Table Gen**): runs Table Gen's pipeline in the background on the newest final questionnaire DOCX and its PDF in `Job\Table Gen` (Project Startup puts them there), then shows a popup with **Open Folder** / **Open Tables**. `TABLES.autogen.txt` goes in `Job\Table Gen`; RAW, JSON, BANNERS, COVER and `Table Gen log.txt` go in `Job\Table Gen\Extra Outputs`. On a trend job (`Data\Merge` exists) the new questionnaire JSON is also copied into `Data\Merge` for the Trend mapping, a different copy there backed up to `Data\Merge\Backups` first (not in a test run). The Table Gen window (`survey_pipeline_gui.py`) still works on its own for several surveys at once. | `Job\Table Gen` |
+| WinCross Table Generator | launcher action (**Run Table Gen**): runs Table Gen's pipeline in the background on the newest final questionnaire DOCX and its PDF in `Job\Table Gen` (Project Startup puts them there), then shows a popup with **Open Folder** / **Open Tables**. `TABLES.autogen.txt` and the questionnaire `JSON.json` go in `Job\Table Gen`; RAW, BANNERS, COVER and `Table Gen log.txt` go in `Job\Table Gen\Extra Outputs`. On a trend job (`Data\Merge` exists) the new questionnaire JSON is also copied into `Data\Merge` for the Trend mapping, a different copy there backed up to `Data\Merge\Backups` first (not in a test run). The Table Gen window (`survey_pipeline_gui.py`) still works on its own for several surveys at once. | `Job\Table Gen` |
 | Table Merger | Sheet Merge app (writes the Combined Demographics carry-over after a timeseries merge) | `Data` |
 | Open-End Coder | OE app (drafts first code lists through **Prepare Claude Review**) | `Data\Partial\Open Ends` or `Data\Partial\OEs` (created on launch) |
 | Sample Quota Checker | Quota app | `Data` |
@@ -37,8 +37,8 @@ touching its live folders. While it is on (it is remembered between sessions):
   folders, except Table Gen's outputs: once a test run has made them, later
   steps use the `PlatformTest` copies (see below). Apps show an amber "Test run"
   line and their save dialogs start in the matching test folder;
-- Run Table Gen writes to `PlatformTest\Job\Table Gen` (TABLES) and its
-  `Extra Outputs` (RAW, JSON, banners, cover). In a test run, Preliminary QC
+- Run Table Gen writes to `PlatformTest\Job\Table Gen` (TABLES and JSON) and
+  its `Extra Outputs` (RAW, banners, cover). In a test run, Preliminary QC
   checks those tables and that questionnaire (a finished `Job\NPA####.job` in
   the live job still wins over generated tables), the Table Merger fills in
   this wave's questionnaire from there, and the Open-End Coder reads question

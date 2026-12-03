@@ -115,11 +115,11 @@ def discover_pairs_recursive(root: Path, output_root: Path | None = None) -> Lis
         banners_out = pipeline.default_banners_output_path(docx)
         cover_out = pipeline.cover_output_path_for_tables(tables_out)
         if output_root is not None:
-            # TABLES in the output folder, everything else in its Extra Outputs
-            # subfolder (as the Survey Launcher's Run Table Gen does).
+            # TABLES and JSON in the output folder, everything else in its Extra
+            # Outputs subfolder (as the Survey Launcher's Run Table Gen does).
             extra = output_root / EXTRA_OUTPUTS_FOLDER
             raw_out = extra / raw_out.name
-            json_out = extra / json_out.name
+            json_out = output_root / json_out.name
             tables_out = output_root / tables_out.name
             banners_out = extra / banners_out.name
             cover_out = extra / cover_out.name
