@@ -4,6 +4,40 @@ How to set SurveyPlatform up on a new Windows PC, from nothing to a working
 Survey Launcher. For what each step of a job does, see `docs\SURVEY_LAUNCHER.md`;
 for the code and its contracts, see `AGENT_HANDOFF.md`.
 
+## The quick way: the installer
+
+If you were given `SurveyPlatform-Setup-<version>.exe`, run it. It needs no
+admin rights and installs to `%LOCALAPPDATA%\Programs\SurveyPlatform` with its
+own Python and packages, so steps 1–4 below are not needed. It adds a **Survey
+Launcher** Start Menu shortcut (and Desktop, if ticked), and lists the four
+things it cannot do: the Word macro (step 5), WinCross, the OneDrive archive
+sync and the optional Claude Code CLI. Running a newer installer upgrades in
+place and keeps the launcher's settings.
+
+The rest of this guide is the developer setup: a git checkout you can change,
+test and rebuild.
+
+### Building the installer
+
+On a PC set up as below (steps 1–4), plus Inno Setup 6
+(`winget install JRSoftware.InnoSetup`):
+
+1. Commit your changes: the installer packs the committed code (`HEAD`).
+2. Build the apps: `.\rebuild_apps.bat`. A missing or stale EXE stops the
+   build; `--allow-stale` packs a stale one with a warning (TOMAS, for example).
+3. Build:
+
+```powershell
+py -3 installer\build_installer.py
+```
+
+The installer lands in `installer\dist\SurveyPlatform-Setup-<date>-<commit>.exe`.
+It copies this PC's Python without its packages and installs the pinned ones
+from `installer\requirements-installer.txt` (internet needed). Change a version
+there only together with a full `.\run_tests.bat --acceptance`. Add
+`--reuse-python` to skip re-staging Python on a rebuild. Test a new installer
+on a Windows user account that has never had Python or the repo.
+
 ## 1. What you need
 
 | Item | Why | Notes |

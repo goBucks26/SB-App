@@ -1,0 +1,13 @@
+# Packages bundled into the installer's private Python. Pinned to the versions
+# the test suites pass with; update together with a full `run_tests.bat --acceptance`.
+# pywin32 and pyreadstat are optional imports (Auto Results' Word export,
+# Weighting's .sav input) and are left out, as on the development PC.
+pdfplumber==0.11.9
+python-docx==1.2.0
+pandas==3.0.1
+numpy==2.4.3
+openpyxl==3.1.5
+RapidFuzz==3.14.3
+openai==2.29.0
+pillow==12.1.1
+fastembed==0.9.0

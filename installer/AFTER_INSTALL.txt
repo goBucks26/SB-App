@@ -1,0 +1,19 @@
+Survey Platform is installed. Open it from the Start Menu: Survey Launcher.
+
+The installer brings its own Python and every package. Four things it cannot
+set up, which you do once:
+
+1. Word macro. Project Startup empties the Results copy with the Word macro
+   EmptyResults_Safe_v2_Silent in Normal.dotm. Copy it from the Setup guide
+   (Start Menu > Survey Platform > Setup guide, step 5).
+
+2. WinCross. Install and license it as usual; the apps write .job files for it.
+
+3. The NPA Archive. Sync it with OneDrive and keep the jobs available on this
+   PC, so Project Startup can find prior jobs and covers.
+
+4. Optional: the Claude Code CLI, for "Run with Claude" in the Open-End Coder.
+   Install it, then run `claude` once in a terminal to sign in.
+
+Start with the launcher's "Test run" switch on: outputs then go to a
+PlatformTest folder inside the job instead of the real folders.
