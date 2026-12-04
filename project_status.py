@@ -22,6 +22,7 @@ from survey_launcher_core import (
     data_file_prefix,
     find_prior_job,
     inspect_project_startup,
+    is_derived_data_file,
     is_final_questionnaire_name,
     job_file,
     load_quota_result,
@@ -180,7 +181,7 @@ def _data_files(context: ProjectContext) -> tuple[Path | None, Path | None, list
     files = [p for p in _glob(data_dir, "*.csv") if name_re.match(p.stem)]
     current = next((p for p in files if p.stem.casefold() == context.survey_id.casefold()), None)
     ts_prefix = f"{data_file_prefix(context)}ts".casefold()
-    timeseries = _newest(p for p in files if p.stem.casefold().startswith(ts_prefix))
+    timeseries = _newest(p for p in files if p.stem.casefold().startswith(ts_prefix) and not is_derived_data_file(p))
     return current, timeseries, files
 
 
@@ -479,7 +480,12 @@ def weighting_status(context: ProjectContext) -> StatusItem:
     when = _when(report)
 
     data = next((p for p in (report.with_name(f"{stem}.csv"), report.with_name(f"{stem}.xlsx")) if p.is_file()), None)
-    changed = [p for p in (data, targets) if p is not None and _mtime(p) > _mtime(report) + 60]
+    # Weighting reads the Open-End Coder's NPA####ts-OEcoded.csv when it is newer than NPA####ts.csv:
+    # a coded copy made after a run, or the merged data changing under a coded run, needs a re-run.
+    base = re.sub(r"-oe-?coded$", "", stem, flags=re.IGNORECASE)
+    related = [report.with_name(f"{base}-OEcoded.csv")] if base == stem else [report.with_name(f"{base}.csv")]
+    changed = [p for p in (data, targets, *related) if p is not None and p.is_file()
+               and _mtime(p) > _mtime(report) + 60]
     if changed:
         names = " and ".join(p.name for p in changed)
         return StatusItem(key, label, ATTENTION,

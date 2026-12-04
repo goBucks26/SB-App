@@ -367,7 +367,9 @@ missing folders in this layout:
 ```
 
 When the client has an earlier job (found the same way as the prior cover,
-below, and only inside the archive's client/year folders), Project Startup
+below, but only inside a client folder of the archive: its year folders, or
+the job's sibling folders for a client without them, such as
+`Gallego\NPA3889` or `House Majority PAC\TX-15\NPA3879`), Project Startup
 also creates `Data\Merge` for the trend merge and copies the earlier wave's
 merge inputs into it (copied, so the earlier job keeps them): its Table Gen
 questionnaire JSON (`Job\Table Gen\*JSON.json`, newest if several) and its
@@ -495,6 +497,10 @@ Other tools reuse existing archive conventions when present:
   by the job number alone (no `ts` or `PT`), beside the vendor's `... - Dynata`
   one. The other open-end outputs
   (WinCross table, audit) stay in `Data\Partial\OEs`.
+- Sample Weighting reads the merged `Data\NPA####ts.csv`, or its coded copy
+  `NPA####ts-OEcoded.csv` when that is newer (starting from the plain file's
+  saved setup). A weighted, OE-coded or backup copy (`_weighted`, `-OEcoded`,
+  `backup`, `_bak`) is never taken as the merged trend file.
 - Table Merger and Quota Checker use `Data` as their working location.
 - Trend tables update `Job\NPA####.job` (see [Trend tables](#trend-tables)).
 - TOMAS uses `Qst\Spanish Ver`.

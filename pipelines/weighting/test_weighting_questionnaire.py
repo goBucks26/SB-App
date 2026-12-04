@@ -13,6 +13,7 @@ THIS_DIR = Path(__file__).resolve().parent
 if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
+import weighting_core as wc  # noqa: E402
 import weighting_questionnaire as wq  # noqa: E402
 from weighting_core import TargetBlock, draft_config, extend_config  # noqa: E402
 
@@ -110,6 +111,81 @@ class QuestionnaireWeightingTests(unittest.TestCase):
         self.assertEqual((added.block_key, added.row_variable, added.col_variable),
                          (RACE_BY_SEX.key, "Sex", "Race"))
         self.assertEqual(config.variables["2024 Pres"].column, "q109")
+
+    def test_biden_and_harris_stand_for_each_other_harris_first(self) -> None:
+        vote = next(q for q in self.questions if q.number == 109)
+        labels = ["Trump", "Biden", "Other", "Didn't Vote", "Refused"]
+        self.assertEqual(wq.codes_for(labels, vote, wq.VOTE),
+                         {"Trump": "1", "Biden": "2", "Other": "3", "Didn't Vote": "4", "Refused": "5"})
+        both = wq.Question(109, "past_vote_recall", "President", (("1", "Trump"), ("2", "Biden"), ("3", "Harris")))
+        self.assertEqual(wq.codes_for(["Trump", "Biden"], both, wq.VOTE), {"Trump": "1", "Biden": "3"})
+        old = wq.Question(109, "past_vote_recall", "President", (("1", "Trump"), ("2", "Biden")))
+        self.assertEqual(wq.codes_for(["Trump", "Harris"], old, wq.VOTE), {"Trump": "1", "Harris": "2"})
+        config = draft_config([_block("2020 Pres within Region", "L58:M62", labels, ["Region 1", "Region 2"])],
+                              self.df, self.questions)
+        vote_variable = next(v for v in config.variables.values() if "Biden" in v.labels)
+        self.assertEqual((vote_variable.column, vote_variable.labels["Biden"]), ("q109", "2"))
+
+    def test_race_other_takes_every_code_outside_white_black_hispanic_asian(self) -> None:
+        race = pd.Series(["W", "Caucasian", "B", "African-American", "H", "A", "Asian", "N", "U", "O", ""])
+        self.assertEqual(
+            wc.race_codes(["White", "Black", "Hispanic", "AAPI", "Other", "Refused"], race),
+            {"White": "Caucasian,W", "Black": "African-American,B", "Hispanic": "H", "AAPI": "A,Asian",
+             "Other": "*", "Refused": "U,blank"})
+        # Main races without a label of their own go to Other with N, O and U.
+        self.assertEqual(wc.race_codes(["White", "Hispanic", "Other"], race),
+                         {"White": "Caucasian,W", "Hispanic": "H", "Other": "*"})
+        self.assertEqual(wc.race_codes(["Black", "White", "Hispanic", "Asian", "Other/Refused"], race)["Other/Refused"],
+                         "*")
+        self.assertEqual(wc.race_codes(["White", "Black", "Hispanic", "Asian", "Uncoded"], race)["Uncoded"], "*")
+        self.assertEqual(wc.race_codes(["White", "Black", "Hispanic", "AAPI/Oth"], race)["AAPI/Oth"], "A,Asian,*")
+        self.assertEqual(wc.race_codes(["White", "Black", "Hispanic", "A,N,O", "U"], race),
+                         {"White": "Caucasian,W", "Black": "African-American,B", "Hispanic": "H",
+                          "A,N,O": "A,Asian,N,O", "U": "U"})
+        self.assertEqual(wc.race_codes(["White/U/O", "Black", "Asian", "Hisp"], race)["White/U/O"], "Caucasian,W,U,O")
+        self.assertFalse(wc.is_letter_race_column(pd.Series(["D", "R", "A", "I"])))
+        variable = wc.Variable("Race", "race", wc.race_codes(["White", "Hispanic", "Other", "Refused"], race))
+        self.assertEqual(wc.assign_labels(race, variable).tolist(),
+                         ["White", "White", "Other", "Other", "Hispanic", "Other", "Other", "Other", "Refused",
+                          "Other", "Refused"])
+
+    def test_race_column_is_found_when_the_sheet_lacks_a_main_race(self) -> None:
+        df = self.df.assign(race=["W", "H", "N", "B"], racegrp=[1, 2, 3, 1])
+        block = _block("Sex within Race", "G44:H48", ["White", "Hispanic", "Other", "Row 52"], ["Men", "Women"])
+        race = draft_config([block], df, self.questions).variables["Race"]
+        self.assertEqual((race.column, race.labels["Other"]), ("race", "*"))
+
+    def test_gop_maps_to_republican(self) -> None:
+        self.assertEqual(wc.suggest_labels(["Dem", "Ind", "GOP"], pd.Series(["D", "R", "I", ""]), positional=False),
+                         {"Dem": "D", "Ind": "I", "GOP": "R"})
+        self.assertEqual(
+            wc.suggest_labels(["Dem", "GOP"], pd.Series(["Democrat", "Republican", "No Party"]), positional=False),
+            {"Dem": "Democrat", "GOP": "Republican"})
+
+    def test_party_ind_takes_everyone_else_and_the_full_party_column_wins(self) -> None:
+        party = pd.Series(["Democrat", "Republican", "Independent", "No Party", "Libertarian", "Democrat"])
+        self.assertEqual(wc.party_codes(["Dem", "Ind", "GOP"], party),
+                         {"Dem": "Democrat", "Ind": "Independent,*", "GOP": "Republican"})
+        self.assertEqual(wc.party_codes(["Democrats", "Republicans", "Other"], party),
+                         {"Democrats": "Democrat", "Republicans": "Republican", "Other": "*"})
+        df = self.df.assign(vf_p2026_party=["", "D", "", "R"], party=["Democrat", "Republican", "Unaffiliated", "Democrat"])
+        block = _block("Sex within Party", "G6:H8", ["Dem", "Ind", "GOP"], ["Men", "Women"])
+        variable = draft_config([block], df, self.questions).variables["Party"]
+        self.assertEqual((variable.column, variable.labels),
+                         ("party", {"Dem": "Democrat", "Ind": "*", "GOP": "Republican"}))
+
+    def test_columns_are_judged_on_the_current_wave(self) -> None:
+        df = self.df.assign(TIMESERIES=[1, 1, 2, 2], old_tsmr_race=["W", "H", "W", ""], race=["", "", "W", "H"],
+                            vf_p2020_party=["D", "R", "D", ""], party=["", "", "Democrat", "Republican"])
+        blocks = [_block("Sex within Race", "G44:H46", ["White", "Hispanic", "Other"], ["Men", "Women"]),
+                  _block("Sex within Party", "G6:H8", ["Dem", "Ind", "GOP"], ["Men", "Women"])]
+        config = draft_config(blocks, df, self.questions)
+        self.assertEqual((config.variables["Race"].column, config.variables["Party"].column), ("race", "party"))
+        self.assertEqual(wc.current_wave(df).tolist(), [False, False, True, True])
+        # Equally good columns: the one named exactly for the variable wins.
+        tie = self.df.assign(codedracename=["White", "Black", "Hispanic", "Other"]).iloc[:, ::-1]
+        race = draft_config([blocks[0]], tie, self.questions).variables["Race"]
+        self.assertEqual(race.column, "race")
 
     def test_concepts_from_labels_and_names(self) -> None:
         self.assertEqual(wq.axis_concept("", ["Men", "Women"]), wq.SEX)

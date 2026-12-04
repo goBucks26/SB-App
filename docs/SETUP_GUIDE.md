@@ -164,5 +164,5 @@ pass; a failure names the suite and test.
 | "No Python 3 found" | Install Python with the py launcher, or set `SURVEY_PLATFORM_PYTHON` |
 | Project Startup hangs or the Results copy is not emptied | The macro is missing or shows a dialog; use the silent variant (step 5) and close stray `WINWORD.EXE` processes |
 | `PermissionError` in a temp folder during tests or builds | A file is held by an open app or OneDrive; close it, or move the repo out of OneDrive |
-| Project Startup finds no prior job | The archive is not synced locally, or the job folder has no year folder above it |
+| Project Startup finds no prior job | The archive is not synced locally, or the job folder sits straight in the archive or outside it (it needs a client folder above it, with or without year folders) |
 | Run with Claude is greyed out or fails | Install the Claude Code CLI and sign in once from a terminal (`claude`) |

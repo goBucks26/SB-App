@@ -658,15 +658,46 @@ def _client_search_levels(project_root: Path) -> tuple[list[Path], bool]:
     return levels, False
 
 
+def _archive_roots(app_root: Path = APP_ROOT) -> list[Path]:
+    """The job archive's top folder: the configured repo source_root, if set and present."""
+    try:
+        config = json.loads((app_root / "survey_tool_config.json").read_text(encoding="utf-8"))
+        configured = str((config.get("repo") or {}).get("source_root") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        configured = ""
+    return [Path(configured)] if configured and Path(configured).is_dir() else []
+
+
+def _inside_client_folder(folder: Path) -> bool:
+    """Whether folder sits inside the archive below its top level (a client folder,
+    e.g. Gallego, or a district under one, e.g. HMP\\TX15), so its other jobs are
+    the same client's. The archive's top folder is the configured source_root or
+    a synced SharePoint library ("NPA Archive - Documents")."""
+    def same(a: Path, b: Path) -> bool:
+        try:
+            return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+        except OSError:
+            return False
+
+    roots = _archive_roots()
+    for ancestor in folder.parents:
+        if any(same(ancestor, root) for root in roots) or ancestor.name.casefold().endswith(" - documents"):
+            return True
+    return False
+
+
 def _search_prior_jobs(project_root: Path, survey_id: str, accept, require_year_layout: bool = False):
-    """accept(folder) for the highest-numbered earlier job that it accepts, at the nearest level."""
+    """accept(folder) for the highest-numbered earlier job that it accepts, at the nearest level.
+
+    With require_year_layout, a job outside a client\\year layout is searched only
+    among its siblings, and only inside a client folder of the archive."""
     match = re.search(r"\d+", survey_id)
     if match is None:
         return None
     current = int(match.group(0))
     levels, has_year = _client_search_levels(project_root)
     if not has_year:
-        if require_year_layout:
+        if require_year_layout and not (levels and _inside_client_folder(levels[0])):
             return None
         # Without a client/year layout, the folders further up hold other clients' jobs.
         levels = levels[:1]
@@ -737,13 +768,22 @@ def prior_merge_inputs(prior_job: Path) -> tuple[list[Path], list[str]]:
     return files, notes
 
 
-def find_prior_job(project_root: Path, survey_id: str) -> Path | None:
+def find_prior_job(project_root: Path, survey_id: str, needs_job_file: bool = False) -> Path | None:
     """The client's most recent earlier job folder (NPA3880 Track Week 3 for NPA3887).
 
-    Searches like find_prior_cover, but only inside the archive's client/year
-    folder layout, so folders outside it are never scanned.
+    Searches like find_prior_cover inside the archive's client/year layout. A
+    client without year folders (Gallego\\NPA####, HMP\\TX15\\NPA####) searches
+    the job's sibling folders; a job outside a client folder of the archive
+    (e.g. a demo folder on the Desktop) finds none. With needs_job_file, an
+    earlier folder without a WinCross job in Job (a focus group) is skipped.
     """
-    return _search_prior_jobs(project_root, survey_id, lambda folder: folder, require_year_layout=True)
+    def accept(folder: Path) -> Path | None:
+        if not needs_job_file:
+            return folder
+        job_dir = resolve_relative_directory(folder, ("Job",))
+        return folder if job_dir is not None and any(p.is_file() for p in job_dir.glob("*.job")) else None
+
+    return _search_prior_jobs(project_root, survey_id, accept, require_year_layout=True)
 
 
 def _write_cover(path: Path, project_root: Path, survey_id: str) -> str:
@@ -1504,13 +1544,25 @@ def data_file_prefix(context: ProjectContext) -> str:
     return f"NPA{match.group(0)}" if match else context.survey_id
 
 
+# Files made from the merged data that are not the merged data itself: Weighting's
+# NPA####ts_weighted.csv, the Open-End Coder's NPA####ts-OEcoded.csv, and backups.
+_DERIVED_DATA_RE = re.compile(r"weighted|oe[-_ ]?coded|backup|(?:^|[-_ .])(?:bak|copy)(?:$|[-_ .()\d])", re.IGNORECASE)
+
+
+def is_derived_data_file(path: Path) -> bool:
+    """Whether a data file is a weighted, OE-coded or backup copy rather than the
+    data itself (never picked as the merged trend file)."""
+    return bool(_DERIVED_DATA_RE.search(path.stem)) or path.suffix.casefold() == ".bak"
+
+
 def merged_data_file(context: ProjectContext, *, test_run: bool = False) -> Path | None:
     """The newest merged (timeseries) data, Data\\NPA####ts*.csv; a test run's
-    own merge output in PlatformTest\\Data first."""
+    own merge output in PlatformTest\\Data first. Weighted, OE-coded and backup
+    copies are skipped (is_derived_data_file)."""
     pattern = f"{data_file_prefix(context)}ts*.csv"
 
     def newest(paths) -> Path | None:
-        files = [p for p in paths if p.is_file()]
+        files = [p for p in paths if p.is_file() and not is_derived_data_file(p)]
         return max(files, key=lambda p: p.stat().st_mtime) if files else None
 
     if test_run:
@@ -1738,7 +1790,7 @@ def prior_job_file(context: ProjectContext, earlier_code: str) -> tuple[Path, bo
         if others:
             named = [p for p in others if p.stem.casefold() == wanted]
             return (named[0] if named else _newest_file(others)), True
-    prior_project = find_prior_job(context.project_root, context.survey_id)
+    prior_project = find_prior_job(context.project_root, context.survey_id, needs_job_file=True)
     prior_dir = resolve_relative_directory(prior_project, ("Job",)) if prior_project is not None else None
     if prior_dir is not None:
         jobs = [p for p in prior_dir.glob("*.job") if p.is_file()]

@@ -124,6 +124,9 @@ class PrelimQcTests(unittest.TestCase):
         self.assertEqual(qc.find_inputs(self.project, "NPA9999").data_path.name, "NPA9999tsSB.csv")
         os.utime(data / "NPA9999ts.csv", (now, now))  # a fresh merge: the newest trended file
         self.assertEqual(qc.find_inputs(self.project, "NPA9999").data_path.name, "NPA9999ts.csv")
+        for name in ("NPA9999ts_weighted.csv", "NPA9999ts-OEcoded.csv", "NPA9999ts_backup.csv"):
+            (data / name).write_text("timeseries\n1\n", encoding="utf-8")  # newer, but made from the data
+        self.assertEqual(qc.find_inputs(self.project, "NPA9999").data_path.name, "NPA9999ts.csv")
         for path in data.glob("NPA9999ts*.csv"):
             path.unlink()
         self.assertEqual(qc.find_inputs(self.project, "NPA9999").data_path.name, "NPA9999.csv")  # no trend yet

@@ -34,6 +34,7 @@ _RACE_WORDS = {"white", "black", "hispanic", "latino", "aapi", "asian"}
 _PARTY_WORDS = {"dem", "dems", "democrat", "democrats", "gop", "rep", "republican", "republicans",
                 "ind", "independent", "independents"}
 _VOTE_WORDS = {"trump", "harris", "biden", "clinton"}
+_DEM_CANDIDATES = ("harris", "biden")  # interchangeable vote labels; Harris is tried first
 _EDUCATION_WORDS = ("college", "high school", "graduate", "degree", "grade school")
 _NO_ANSWER = re.compile(r"refus|\bref\b|don'?t know|\bdk\b|\bna\b|no answer", re.IGNORECASE)
 
@@ -237,12 +238,18 @@ def codes_for(labels: Sequence[str], question: Question, concept: str | None = N
             found = [code for code, text in options if _age_band_of(text, labels) == label]
         else:
             key = _normal(label)
-            if key and not key.isdigit():
+            # The Democratic candidate: Biden and Harris stand for each other, Harris first.
+            keys = list(_DEM_CANDIDATES) if concept == VOTE and key in _DEM_CANDIDATES else [key]
+            for key in keys:
+                if not key or key.isdigit():
+                    continue
                 found = [code for code, text in options if _normal(text).startswith(key)
                          or (key.startswith(_normal(text)) and _normal(text))]
                 if not found:
                     contains = [code for code, text in options if f" {key} " in f" {_normal(text)} "]
                     found = contains if len(contains) == 1 else []
+                if found:
+                    break
         found = [code for code in found if code not in used]
         used.update(found)
         result[label] = compress_codes(found)

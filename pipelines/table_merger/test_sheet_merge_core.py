@@ -1279,6 +1279,65 @@ class SheetMergeCoreTests(unittest.TestCase):
             ["qsplit", "3880_q18", "3880_WEIGHT", "3880_q19wa", "3880_q19wb", "3880_q21wa", "3869_q22wa", "3869_q5"],
         )
 
+    def test_split_and_sample_type_columns_keep_their_names_when_carried(self) -> None:
+        # num_ab / num_cd / qstype are one column across waves; questions keep their job code.
+        from sheet_merge_core import build_timeseries_extra_mapping
+
+        extras = build_timeseries_extra_mapping(
+            primary_cols=["survnum", "q1"],
+            secondary_cols=["survnum", "qstype", "num_ab", "num_cd", "q6", "c16_1"],
+            mapping={"survnum": "survnum"},
+            secondary_join="survnum",
+            secondary_code="3880",
+        )
+        self.assertEqual(extras, {"qstype": "qstype", "num_ab": "num_ab", "num_cd": "num_cd",
+                                  "3880_q6": "q6", "3880_c16_1": "c16_1"})
+
+    def test_open_end_codes_follow_their_question_or_take_the_job_code(self) -> None:
+        # Earlier q16 is this wave's q14: its codes c16_k go to c14_k. This wave's own
+        # c16_k (another question) must not take the earlier c16_k by name.
+        mapping, methods, _scores = build_mapping(
+            primary_cols=["id", "q14", "c14_1", "c14_2", "q16", "c16_1"],
+            secondary_cols=["sid", "q16", "c16_1", "c16_2", "q18"],
+            primary_join="id",
+            secondary_join="sid",
+            mode="auto",
+            threshold=85,
+            top_n=5,
+            manual_mapping={"q14": "q16"},
+        )
+        self.assertEqual(mapping.get("c14_1"), "c16_1")
+        self.assertEqual(mapping.get("c14_2"), "c16_2")
+        self.assertEqual(methods.get("c14_1"), "auto_code_follow")
+        self.assertNotIn("c16_1", mapping)
+
+        # A manual mapping of a code column stays.
+        mapping, methods, _scores = build_mapping(
+            primary_cols=["id", "q14", "c14_1"], secondary_cols=["sid", "q16", "c16_1", "c9_1"],
+            primary_join="id", secondary_join="sid", mode="manual_only", threshold=85, top_n=5,
+            manual_mapping={"q14": "q16", "c14_1": "c9_1"},
+        )
+        self.assertEqual((mapping.get("c14_1"), methods.get("c14_1")), ("c9_1", "manual"))
+
+    def test_open_end_codes_without_a_column_this_wave_follow_a_txt_mapping(self) -> None:
+        from sheet_merge_core import build_timeseries_extra_mapping
+
+        # NPA3886: the earlier Q16_TXT is this wave's Q14_TXT, its Q18_TXT this wave's Q16_TXT;
+        # this wave's codes are not in the data yet. Q20 was not asked: its codes keep the job code.
+        extras = build_timeseries_extra_mapping(
+            primary_cols=["survnum", "Q14_TXT", "Q16_TXT"],
+            secondary_cols=["survnum", "Q16_TXT", "C16_1", "C16_2", "Q18_TXT", "C18_1", "Q20", "C20_1",
+                            "3711_C16_1"],
+            mapping={"survnum": "survnum", "Q14_TXT": "Q16_TXT", "Q16_TXT": "Q18_TXT"},
+            secondary_join="survnum",
+            secondary_code="3860",
+        )
+        self.assertEqual(extras["C14_1"], "C16_1")
+        self.assertEqual(extras["C14_2"], "C16_2")
+        self.assertEqual(extras["C16_1"], "C18_1")
+        self.assertEqual(extras["3860_C20_1"], "C20_1")
+        self.assertEqual(extras["3711_C16_1"], "3711_C16_1")  # older waves' codes keep their own code
+
     def test_trend_merge_in_data_merge_is_copied_to_data(self) -> None:
         from sheet_merge_core import copy_trend_file_to_data
 

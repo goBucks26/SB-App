@@ -65,6 +65,15 @@ class LaunchPathTests(unittest.TestCase):
         os.utime(self.data, (now - 300, now - 300))  # outputs and the day file are newer
         data, workbook = find_weighting_inputs(folder, "NPA9999PT")
         self.assertEqual((data.name, workbook.name), ("NPA9999ts.csv", "NPA9999 PA Weighting combos.xlsx"))
+        # The Open-End Coder's copy, once it is newer than the merged data, and the setup carries over.
+        coded = folder / "NPA9999ts-OEcoded.csv"
+        coded.write_text("x", encoding="utf-8")
+        self.assertEqual(find_weighting_inputs(folder, "NPA9999PT")[0], coded)
+        with mock.patch.dict(os.environ, self._env(test_run=False)):
+            self.assertEqual(gui._setup_paths_to_read(str(coded)),
+                             [folder / "NPA9999ts-OEcoded_weighting.json", folder / "NPA9999ts_weighting.json"])
+        os.utime(coded, (now - 600, now - 600))  # data merged again after the coding: the coded copy is stale
+        self.assertEqual(find_weighting_inputs(folder, "NPA9999PT")[0], self.data)
         self.data.unlink()
         self.assertIsNone(find_weighting_inputs(folder, "NPA9999")[0])  # only outputs and the day file left
         self.assertEqual(find_weighting_inputs(None, "NPA9999"), (None, None))

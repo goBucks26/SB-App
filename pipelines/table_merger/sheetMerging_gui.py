@@ -1026,7 +1026,7 @@ class SheetMergeGUI:
             if not pcol or not scol:
                 continue
             methods[pcol] = method
-            if method not in ("auto_ab_follow", "auto_w_follow"):
+            if method not in ("auto_ab_follow", "auto_w_follow", "auto_code_follow"):
                 protected_primary.add(pcol)
         scores: dict[str, int | None] = {pcol: None for pcol in mapping}
         apply_ab_dependent_mapping(
@@ -1040,7 +1040,7 @@ class SheetMergeGUI:
             replace_existing=True,
             protected_primary_columns=protected_primary,
         )
-        # qNwa/qNwb follow their base whatever matched them before; only manual rows stay put.
+        # qNwa/qNwb and open-end codes cN_k follow their base whatever matched them before; only manual rows stay put.
         apply_w_dependent_mapping(
             primary_cols=self.primary_cols,
             secondary_cols=self.secondary_cols,
@@ -1051,7 +1051,7 @@ class SheetMergeGUI:
             blocked_primary_columns=self._blocked_primary_columns(),
             protected_primary_columns={p for p, m in methods.items() if m == "manual"},
         )
-        follow_methods = ("auto_ab_follow", "auto_w_follow")
+        follow_methods = ("auto_ab_follow", "auto_w_follow", "auto_code_follow")
         updates = {
             pcol: scol
             for pcol, scol in mapping.items()
@@ -1065,7 +1065,7 @@ class SheetMergeGUI:
             pcol, scol, current_method = self.mapping_tree.item(row_id, "values")
             pcol = str(pcol)
             replaceable = str(current_method) in follow_methods or (
-                methods.get(pcol) == "auto_w_follow" and str(current_method) != "manual"
+                methods.get(pcol) in ("auto_w_follow", "auto_code_follow") and str(current_method) != "manual"
             )
             if pcol in updates and (not str(scol).strip() or replaceable):
                 self.mapping_tree.item(
@@ -2282,6 +2282,25 @@ class SheetMergeGUI:
             icon=messagebox.WARNING,
         )
 
+    def _confirm_writes_in_project(self, options: MergeOptions) -> bool:
+        """Opened for a project from the launcher: a merge that writes outside it (the
+        output, or the primary in overwrite mode, e.g. a path picked in another job)
+        only runs if the user says so. Writing into another job's folder overwrites
+        its merged data."""
+        if self.launch_project_root is None:
+            return True
+        written = options.primary_path if options.output_mode == "overwrite" else (
+            options.output_path or options.primary_path)
+        if _path_is_within(str(written), self.launch_project_root):
+            return True
+        return messagebox.askyesno(
+            "Write outside this project?",
+            f"This merge would write to\n{written}\n\nwhich is outside this project "
+            f"({self.launch_project_root}). Files there, such as another job's trend data, "
+            "would be overwritten.\n\nWrite there anyway?",
+            icon="warning", default="no",
+        )
+
     def run_merge_click(self) -> None:
         self.log("Starting merge...")
         try:
@@ -2301,6 +2320,9 @@ class SheetMergeGUI:
                 if not proceed:
                     self.log("Merge cancelled by user (overwrite confirmation).")
                     return
+            if not self._confirm_writes_in_project(options):
+                self.log("Merge cancelled: it would write outside this project.")
+                return
             if not self._confirm_merge_check(options):
                 self._record_run_history("merge", "Check", "cancelled")
                 self.log("Merge cancelled after the check.")

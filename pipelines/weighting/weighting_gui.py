@@ -11,6 +11,7 @@ from openpyxl import load_workbook
 
 from recode_script import TIMESERIES, RecodeError, apply_recode_script
 from weighting_core import (
+    OE_CODED_SUFFIX_RE,
     BLANK_TOKEN,
     METHOD_LABELS,
     REST_TOKEN,
@@ -33,7 +34,7 @@ from weighting_core import (
     read_target_blocks,
     run_weighting,
     save_config,
-    suggest_labels,
+    codes_from_data,
     write_outputs,
 )
 from weighting_questionnaire import Question, axis_concept, codes_for, find_questionnaire, load_questions
@@ -163,11 +164,17 @@ def _config_path_for(data_path: str) -> Path:
 
 
 def _setup_paths_to_read(data_path: str) -> list[Path]:
-    """Setups to look for, best first: the one saves go to, then (test run) the live one beside the data."""
+    """Setups to look for, best first: the one saves go to, then (test run) the live one beside
+    the data. For the Open-End Coder's NPA####ts-OEcoded.csv, then the setup of NPA####ts.csv,
+    so the first run on the coded data keeps the targets already set up."""
+    data = Path(data_path)
     paths = [_config_path_for(data_path)]
-    beside = Path(data_path).with_name(paths[0].name)
+    beside = data.with_name(paths[0].name)
     if beside != paths[0]:
         paths.append(beside)
+    if OE_CODED_SUFFIX_RE.search(data.stem):
+        base = str(data.with_name(OE_CODED_SUFFIX_RE.sub("", data.stem) + data.suffix))
+        paths += [p for p in _setup_paths_to_read(base) if p not in paths]
     return paths
 
 
@@ -896,7 +903,7 @@ class WeightingApp:
         if var is None or self.df is None or var.column not in self.df.columns:
             return
         labels = list(var.labels)
-        suggested = suggest_labels(labels, self.df[var.column])
+        suggested = codes_from_data(labels, self.df[var.column], axis_concept(var.name, labels))
         # A questionnaire question's column (q101): codes from its answer options first.
         question = next((q for q in self._questions() if f"q{q.number}" == var.column.casefold()), None)
         if question is not None:

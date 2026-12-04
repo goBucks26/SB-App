@@ -90,10 +90,74 @@ def set_app_icon(root, key: str) -> bool:
     return False
 
 
+def error_log_path() -> Path:
+    """Where unexpected errors are written: %LOCALAPPDATA%\\SurveyPlatform\\errors.log."""
+    import os
+    import tempfile
+
+    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    return Path(base) / "SurveyPlatform" / "errors.log"
+
+
+def describe_error(exc: BaseException) -> str:
+    """A plain sentence for the error popup; a file another program has open gets its own."""
+    if isinstance(exc, PermissionError):
+        name = Path(exc.filename).name if getattr(exc, "filename", None) else "a file"
+        return (f"{name} is open in another program (often Excel) or is read-only, so it could not be "
+                "changed. Close it and try again.")
+    return f"{type(exc).__name__}: {exc}"
+
+
+def install_error_handler(root, log=None) -> None:
+    """Show errors raised inside a button or menu action instead of losing them.
+
+    The apps run without a console (packaged EXEs, pythonw), so Tk's default of
+    printing the traceback shows the user nothing and the action just stops. This
+    shows a popup, writes the traceback to error_log_path() and passes a line to
+    ``log`` (the launcher's Activity log) when given. A window that installed its
+    own handler keeps it."""
+    import tkinter as tk
+    import traceback
+    from datetime import datetime
+    from tkinter import messagebox
+
+    current = root.report_callback_exception
+    default = getattr(current, "__func__", None) is tk.Tk.report_callback_exception
+    if not default and not getattr(current, "survey_platform", False):
+        return  # the app's own handler (installing again, e.g. to add the log, replaces ours)
+
+    def handler(exc_type, exc, tb) -> None:
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        path = error_log_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {root.title()}\n{text}\n")
+        except OSError:
+            pass
+        message = describe_error(exc)
+        if log is not None:
+            try:
+                log(f"Error: {message}")
+            except Exception:
+                pass
+        try:
+            messagebox.showerror("Something went wrong",
+                                 f"{message}\n\nThe action stopped before it finished. Details: {path}",
+                                 parent=root)
+        except tk.TclError:
+            pass
+
+    handler.survey_platform = True
+    root.report_callback_exception = handler
+
+
 def apply_theme(root) -> None:
-    """Brand colours on ttk widgets ("clam" lets buttons and headings take colours)."""
+    """Brand colours on ttk widgets ("clam" lets buttons and headings take colours),
+    and the shared error popup (install_error_handler)."""
     from tkinter import ttk
 
+    install_error_handler(root)
     style = ttk.Style(root)
     style.theme_use("clam")
     root.configure(background=BACKGROUND)

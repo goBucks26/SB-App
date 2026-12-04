@@ -656,6 +656,83 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual((data / "Merge" / "NPA9915.csv").read_text(encoding="utf-8"), new_day.read_text(encoding="utf-8"))
         self.assertTrue(any("LEGACY_RENAMED" in line for line in result.log_lines))
 
+    def test_rerun_in_a_copied_project_never_writes_to_the_original_job(self) -> None:
+        # Dec 3 2026: a copy whose merge record still named the original job's files (its
+        # trend output not in the copy yet) reran the merge into the original job's folder.
+        import hashlib
+
+        import merge_autorun
+
+        original = self._intake_project("NPA9915")
+        self._first_merge(original.project_root / "Data")
+
+        def snapshot(root: Path) -> dict[str, tuple[int, str]]:
+            return {str(p.relative_to(root)): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
+                    for p in sorted(root.rglob("*")) if p.is_file()}
+
+        before = snapshot(original.project_root)
+        copy_root = self._case_dir() / "Desktop" / "Demo" / "NPA9915pt"
+        shutil.copytree(original.project_root, copy_root)
+        merge = copy_root / "Data" / "Merge"
+        (merge / "NPA9915ts.csv").unlink()  # not merged in the copy yet
+        (merge / "NPA9915.csv").unlink()
+        new_day = copy_root / "Data" / "NPA9915.csv"
+        new_day.write_text("survnum,q1,q2,qold\n1,1,2,x\n2,2,1,y\n3,1,1,z\n", encoding="utf-8")
+        context = core.ProjectContext.from_values("NPA9915", copy_root)
+
+        result = merge_autorun.rerun_last_merge(context, new_day)
+
+        self.assertEqual(result.status, "merged", result.detail)
+        self.assertEqual(result.output_path, merge / "NPA9915ts.csv")
+        self.assertTrue((merge / "NPA9915.csv").is_file())  # this wave's copy written in the copy
+        self.assertEqual(snapshot(original.project_root), before)  # the original job: not one byte or date changed
+
+        # The command itself only names the copy's folder for anything it writes.
+        run = json.loads(merge_autorun.latest_merge_run(context).read_text(encoding="utf-8"))
+        command = merge_autorun.build_rerun_command(run, merge, python=["py"])
+        for flag in ("--primary", "--output", "--report-dir", "--archive-dir"):
+            self.assertFalse(merge_autorun._outside(Path(command[command.index(flag) + 1]), copy_root), flag)
+        self.assertIsNotNone(merge_autorun.check_writes_inside(copy_root, [original.project_root / "Data" / "x.csv"]))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows file locks")
+    def test_rerun_with_the_merge_copy_open_in_excel_fails_with_a_message(self) -> None:
+        import ctypes
+
+        import merge_autorun
+
+        context = self._intake_project("NPA9916")
+        data = context.project_root / "Data"
+        self._first_merge(data)
+        new_day = data / "NPA9916.csv"
+        new_day.write_text("survnum,q1,q2,qold\n1,1,2,x\n", encoding="utf-8")
+        locked = data / "Merge" / "NPA9915.csv"  # the merge's primary copy (_first_merge names it)
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        handle = kernel32.CreateFileW(str(locked), 0x80000000, 0, None, 3, 0x80, None)  # no sharing, like Excel
+        try:
+            result = merge_autorun.rerun_last_merge(context, new_day)
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+        self.assertEqual(result.status, "failed")
+        self.assertIn("NPA9915.csv is open in another program", result.detail)
+
+    def test_shared_error_handler_shows_and_logs_errors_from_buttons(self) -> None:
+        import tkinter as tk
+
+        import brand
+
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        lines: list[str] = []
+        brand.apply_theme(root)
+        brand.install_error_handler(root, log=lines.append)  # the launcher adds its Activity log
+        with patch("tkinter.messagebox.showerror") as shown, \
+                patch.object(brand, "error_log_path", return_value=self._case_dir() / "errors.log"):
+            root.report_callback_exception(PermissionError, PermissionError(13, "denied", "C:\\x\\NPA1.csv"), None)
+        self.assertIn("NPA1.csv is open in another program", shown.call_args.args[1])
+        self.assertEqual(lines, [f"Error: {brand.describe_error(PermissionError(13, 'denied', 'C:/x/NPA1.csv'))}"])
+
     def test_rerun_button_merges_the_data_csv_with_the_saved_mapping(self) -> None:
         import tkinter as tk
 
@@ -816,6 +893,35 @@ class SurveyLauncherTests(unittest.TestCase):
         self._job(archive / "New Client" / "NPA9908", "NPA9908 New Client Cover.docx")
         self.assertEqual(core.find_prior_cover(current, "NPA9911"),
                          archive / "New Client" / "NPA9908" / "NPA9908 New Client Cover.docx")
+
+    def test_prior_job_without_year_folders_is_found_inside_a_client_folder_only(self) -> None:
+        archive = self._case_dir() / "NPA Archive - Documents"
+        district = archive / "HMP" / "TX15"
+        prior = self._job(district / "NPA9861")
+        current = self._job(district / "NPA9866")
+        self.assertEqual(core.find_prior_job(current, "NPA9866"), prior)  # HMP\District\Job
+
+        gallego = self._job(archive / "Gallego" / "NPA9870")
+        self.assertEqual(core.find_prior_job(self._job(archive / "Gallego" / "NPA9874"), "NPA9874"), gallego)
+
+        # Straight under the archive, or outside it, the siblings are other clients' jobs.
+        self._job(archive / "NPA9880")
+        self.assertIsNone(core.find_prior_job(self._job(archive / "NPA9884"), "NPA9884"))
+        demo = self._case_dir() / "Desktop" / "Demo"
+        self._job(demo / "NPA9890")
+        self.assertIsNone(core.find_prior_job(self._job(demo / "NPA9894"), "NPA9894"))
+
+    def test_build_job_skips_an_earlier_folder_without_a_job_file(self) -> None:
+        year = self._case_dir() / "Archive" / "Client" / "2026"
+        track = self._job(year / "NPA9850 Track")
+        (track / "Job").mkdir()
+        (track / "Job" / "NPA9850.job").write_text("[TABLES]\n", encoding="utf-8")
+        focus_group = self._job(year / "NPA9855 FG")
+        current = self._job(year / "NPA9858 Track")
+        context = core.ProjectContext.from_values("NPA9858", current)
+
+        self.assertEqual(core.find_prior_job(current, "NPA9858"), focus_group)
+        self.assertEqual(core.prior_job_file(context, "9850"), (track / "Job" / "NPA9850.job", False))
 
     def test_project_startup_copies_prior_cover_or_starts_generic(self) -> None:
         year = self._case_dir() / "Archive" / "Client" / "2026"
@@ -1288,6 +1394,14 @@ class SurveyLauncherTests(unittest.TestCase):
         self.assertEqual(core.merged_data_file(context), data / "NPA9979ts.csv")
         current, timeseries, files = project_status._data_files(context)
         self.assertEqual((current.name, timeseries.name), ("NPA9979PT.csv", "NPA9979ts.csv"))
+
+        # Weighting's output, the coded open ends and backups are made from it: never the merged data.
+        for name in ("NPA9979ts_weighted.csv", "NPA9979ts-OEcoded.csv", "NPA9979ts_backup.csv", "NPA9979ts_bak.csv"):
+            self._write_csv(data / name, [["survnum"], ["1"]])
+        self.assertEqual(core.merged_data_file(context), data / "NPA9979ts.csv")
+        self.assertEqual(project_status._data_files(context)[1].name, "NPA9979ts.csv")
+        self.assertFalse(core.is_derived_data_file(data / "NPA9979tsSB.csv"))
+        self.assertFalse(core.is_derived_data_file(data / "NPA9979ts_appendSB.csv"))
 
     def test_test_run_trend_tables_write_to_platform_test_and_leave_the_job(self) -> None:
         context, job, _data = self._trend_job()

@@ -97,6 +97,13 @@ class ProjectStatusTests(unittest.TestCase):
         self.assertIn("NPA9993ts.csv changed after the last weighting", changed.summary)
         self.assertIn("re-run", changed.summary)
 
+        # Open ends coded after the run: Weighting now reads NPA9993ts-OEcoded.csv, so run it again.
+        os.utime(data, (self.now - 900, self.now - 900))
+        _touch(self.root / "Data" / "NPA9993ts-OEcoded.csv", self.now)
+        coded = self._status()["weighting"]
+        self.assertEqual(coded.state, ps.ATTENTION)
+        self.assertIn("NPA9993ts-OEcoded.csv changed after the last weighting", coded.summary)
+
     def test_stale_inputs_need_attention(self) -> None:
         final = "NPA9993 Track Final 10.19.26.docx"
         _touch(self.root / "Qst" / final, self.now - 500, "v2")

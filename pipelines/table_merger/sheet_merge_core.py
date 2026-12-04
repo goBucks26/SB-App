@@ -296,18 +296,33 @@ def apply_w_dependent_mapping(
     protected_primary_columns: set[str] | None = None,
 ) -> None:
     """Map qNwa/qNwb by following the base qN mapping: q7 <- q6 gives q7wa <- q6wa.
+    Open-end code columns follow their question the same way: c14_1 <- c16_1 when
+    q14 (or Q14_TXT) <- q16 (or Q16_TXT).
 
-    Any other mapping for a w column is replaced (or removed when its base is
-    unmapped), except for protected (manual) ones.
+    Any other mapping for a w or code column is replaced (or removed when its base
+    is unmapped, so the earlier wave's codes take its survey prefix), except for
+    protected (manual) ones.
     """
     blocked = {col.casefold() for col in (blocked_primary_columns or set())}
     protected = {col.casefold() for col in (protected_primary_columns or set())}
     secondary_by_casefold = {col.casefold(): col for col in secondary_cols}
+    # Code columns twice: the first pass also frees earlier codes held by a name-only match
+    # (this wave's c16_1 <- c16_1 when q16 is not mapped), for the column they follow.
+    for _pass in range(2):
+        for primary_col in primary_cols:
+            code_match = COMPANION_COL_RE.match(primary_col.strip())
+            if code_match is None or primary_col == primary_join:
+                continue
+            if primary_col.casefold() in blocked or primary_col.casefold() in protected:
+                continue
+            _follow_code_column(primary_col, code_match, mapping, method, score, secondary_by_casefold)
     for primary_col in primary_cols:
-        match = W_COMPANION_COL_RE.match(primary_col.strip())
-        if match is None or primary_col == primary_join:
+        if primary_col == primary_join or COMPANION_COL_RE.match(primary_col.strip()):
             continue
         if primary_col.casefold() in blocked or primary_col.casefold() in protected:
+            continue
+        match = W_COMPANION_COL_RE.match(primary_col.strip())
+        if match is None:
             continue
         prefix = f"{match.group('code')}_" if match.group("code") else ""
         base_primary = next(
@@ -334,6 +349,48 @@ def apply_w_dependent_mapping(
         mapping[primary_col] = candidate
         method[primary_col] = "auto_w_follow"
         score[primary_col] = 100
+
+
+# An open-end question as its code columns know it: q16, Q16_TXT, 3880_q16.
+OPEN_END_BASE_RE = re.compile(r"^(?:(?P<code>\d{4,})[_-])?q(?P<num>\d{1,3})(?:_txt)?$", re.IGNORECASE)
+CODE_FOLLOW_METHOD = "auto_code_follow"
+CODE_FOLLOW_EXTRA_METHOD = "timeseries_code_follow"
+
+
+def mapped_open_end_base(mapping: dict[str, str], code: str | None, num: int) -> str | None:
+    """The secondary question mapped to this wave's q<num> (or q<num>_TXT), with that
+    survey code prefix (or none)."""
+    for primary_col, secondary_col in mapping.items():
+        match = OPEN_END_BASE_RE.match(primary_col.strip())
+        if match is None or int(match.group("num")) != num:
+            continue
+        if (match.group("code") or None) != (code or None):
+            continue
+        if OPEN_END_BASE_RE.match(str(secondary_col).strip()):
+            return str(secondary_col)
+    return None
+
+
+def _follow_code_column(primary_col, code_match, mapping, method, score, secondary_by_casefold) -> None:
+    """apply_w_dependent_mapping for one code column cM_k of this wave."""
+    candidate = None
+    base_secondary = mapped_open_end_base(mapping, code_match.group("code"), int(code_match.group("num")))
+    if base_secondary is not None:
+        base = OPEN_END_BASE_RE.match(base_secondary.strip())
+        prefix = f"{base.group('code')}_" if base.group("code") else ""
+        candidate = secondary_by_casefold.get(f"{prefix}c{int(base.group('num'))}_{code_match.group('slot')}".casefold())
+        used = {scol for pcol, scol in mapping.items() if pcol != primary_col}
+        if candidate in used:
+            candidate = None
+    if candidate is None:
+        if method.get(primary_col) not in (None, "manual"):
+            mapping.pop(primary_col, None)
+            method.pop(primary_col, None)
+            score.pop(primary_col, None)
+        return
+    mapping[primary_col] = candidate
+    method[primary_col] = CODE_FOLLOW_METHOD
+    score[primary_col] = 100
 
 
 def is_auto_map_excluded_col(name: str) -> bool:
@@ -1183,6 +1240,31 @@ def normalize_timeseries_extra_column(
     return secondary_col
 
 
+def _code_column_following_its_question(secondary_col: str, mapping: dict[str, str]) -> str | None:
+    """This wave's name for an earlier wave's own code column cN_k when its question
+    qN (or qN_TXT) is mapped to this wave's qM (or qM_TXT): cM_k. None when the
+    question is not mapped (the column then takes the survey prefix)."""
+    match = COMPANION_COL_RE.match(secondary_col.strip())
+    if match is None or match.group("code"):
+        return None
+    num = int(match.group("num"))
+    for primary_col, mapped_secondary in mapping.items():
+        secondary = OPEN_END_BASE_RE.match(str(mapped_secondary).strip())
+        primary = OPEN_END_BASE_RE.match(primary_col.strip())
+        if secondary is None or primary is None or secondary.group("code") or primary.group("code"):
+            continue
+        if int(secondary.group("num")) == num:
+            letter = secondary_col.strip()[0]  # keep the file's case: C16_1 -> C14_1
+            return f"{letter}{int(primary.group('num'))}_{match.group('slot')}"
+    return None
+
+
+def is_code_follow_extra(primary_col: str, secondary_col: str) -> bool:
+    """A carried column named by _code_column_following_its_question (no survey prefix)."""
+    match = COMPANION_COL_RE.match(primary_col.strip())
+    return match is not None and not match.group("code") and COMPANION_COL_RE.match(secondary_col.strip()) is not None
+
+
 def build_timeseries_extra_mapping(
     primary_cols: list[str],
     secondary_cols: list[str],
@@ -1239,6 +1321,9 @@ def build_timeseries_extra_mapping(
             or secondary_col.strip().casefold() == "timeseries"
         )
         desired = normalize_timeseries_extra_column(secondary_col, secondary_code, force_prefix=is_question)
+        followed = _code_column_following_its_question(secondary_col, mapping)
+        if followed is not None and followed.casefold() not in used_primary_casefold:
+            desired = followed  # q16 -> q14 this wave: its codes c16_k become c14_k, not 3880_c16_k
         if desired.casefold() in used_primary_casefold and not is_question:
             # A non-question name already used by the current wave stays survey-scoped.
             desired = normalize_timeseries_extra_column(
@@ -1382,7 +1467,8 @@ def _find_catalog_root(output_path: Path, primary_path: Path) -> Path:
 
 
 # Mapping rows a merge works out for itself; a rerun or a reopened Table Merger leaves them to the merge.
-MERGE_DERIVED_METHODS = frozenset({"join", "timeseries_extra", "timeseries_system", "secondary_extra"})
+MERGE_DERIVED_METHODS = frozenset({"join", "timeseries_extra", "timeseries_system", "secondary_extra",
+                                   "timeseries_code_follow"})
 
 
 def latest_merge_run(folders: list[Path], secondary_name: str = "") -> dict[str, Any] | None:
@@ -1830,9 +1916,13 @@ def _build_effective_mapping(
     )
     for primary_col, secondary_col in extra_map.items():
         mapping[primary_col] = secondary_col
-        mapping_method[primary_col] = (
-            "timeseries_extra" if context.enabled else "secondary_extra"
-        )
+        if is_code_follow_extra(primary_col, secondary_col):
+            # Codes of a question asked this wave: Build Job must not treat them as carried only.
+            mapping_method[primary_col] = CODE_FOLLOW_EXTRA_METHOD
+        else:
+            mapping_method[primary_col] = (
+                "timeseries_extra" if context.enabled else "secondary_extra"
+            )
         mapping_score[primary_col] = None
 
     return mapping, mapping_method, mapping_score

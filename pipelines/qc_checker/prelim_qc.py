@@ -474,7 +474,9 @@ def find_inputs(project_root: Path, survey_id: str = "") -> QcInputs:
             p for p in data_dir.glob(f"NPA{number}*")
             if p.suffix.casefold() in {".csv", ".xlsx"} and name_re.match(p.stem)
         ]
-        trended = [p for p in hits if p.stem.casefold().startswith(f"npa{number}ts")]
+        # Not Weighting's NPA####ts_weighted.csv or a backup copy (OE-coded "-OEcoded" names fail name_re).
+        trended = [p for p in hits if p.stem.casefold().startswith(f"npa{number}ts")
+                   and not re.search(r"weighted|oe_?coded|backup|_bak\b", p.stem, re.IGNORECASE)]
         pool = trended or hits
         if pool:
             data = max(pool, key=lambda p: (p.suffix.casefold() == ".csv", p.stat().st_mtime))

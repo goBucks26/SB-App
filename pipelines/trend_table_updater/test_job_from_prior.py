@@ -266,6 +266,15 @@ class JobFromPriorTests(unittest.TestCase):
         self.assertEqual(len(result.kept), 3)
         self.assertIn("Prior tables dropped (1)", result.report())
 
+    def test_a_table_gen_file_from_another_job_is_flagged(self) -> None:
+        other = table_gen_tables(TABLE_GEN)[0].text.replace("TQ1^", "TZ7^").replace("Q1.", "Z7.").replace("Q1(", "ZZ9(")
+        result = build_job(PRIOR, "[TABLES]\n" + other, mapping())
+        self.assertEqual(result.matched, [])
+        self.assertIn("None of the prior job's tables matched", result.warning)
+        self.assertTrue(result.report().startswith("WARNING:"))
+        self.assertEqual(build_job(PRIOR, TABLE_GEN, mapping()).warning, "")
+        self.assertNotIn("WARNING", build_job(PRIOR, TABLE_GEN, mapping()).report())
+
     def test_a_soft_line_break_in_a_table_gen_title_stays_on_one_line(self) -> None:
         soft = TABLE_GEN.replace("Q2. Likelihood to Vote", "Q2. Likelihood\u2028to Vote")
         tables = section(build_job(PRIOR, soft, mapping()).text, "TABLES")
@@ -284,6 +293,8 @@ class JobFromPriorTests(unittest.TestCase):
             {"primary_col": "3787_q18a", "secondary_col": "3787_q18a", "method": "timeseries_extra"},
             # Carried over under a new name, as this wave has its own q19.
             {"primary_col": "3880_q19", "secondary_col": "q19", "method": "timeseries_extra"},
+            # An old merge renamed the earlier wave's TIMESERIES: every wave reads the merged TIMESERIES.
+            {"primary_col": "secondary_TIMESERIES", "secondary_col": "TIMESERIES", "method": "timeseries_extra"},
         ]}), encoding="utf-8")
         read = JobMapping.read(record)
         self.assertEqual(read.renames, {"q3": "q4", "3787_q18a": "3787_q18a", "q19": "3880_q19"})

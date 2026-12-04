@@ -49,10 +49,36 @@ def latest_merge_run(context: ProjectContext) -> Path | None:
 
 
 def _local(path_text: str, folder: Path) -> Path:
-    """The run's file in this project's Merge folder (the run JSON may hold another machine's paths)."""
+    """A file the rerun only READS (the earlier wave): this project's Merge folder copy,
+    else the path the run recorded (it may be another job's file; it is never written)."""
     path = Path(path_text)
     local = folder / path.name
     return local if local.exists() or not path.exists() else path
+
+
+def _written_here(path_text: str, folder: Path) -> Path:
+    """A file the rerun WRITES (this wave's copy, the trend output): always in this
+    project's Merge folder, never the recorded path. A run record copied with a project
+    (a test copy, a Desktop demo) still names the original job's files, and following
+    it would overwrite that job."""
+    return folder / Path(path_text).name
+
+
+def _outside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return False
+    except (OSError, ValueError):
+        return True
+
+
+def check_writes_inside(project_root: Path, paths: list[Path]) -> str | None:
+    """None when every path is inside the project; else why the rerun must not start."""
+    outside = [p for p in paths if _outside(p, project_root)]
+    if not outside:
+        return None
+    return (f"The merge was not rerun: it would write outside this project ({outside[0]}). "
+            "Run the Table Merger for this project instead.")
 
 
 def _mapping_pairs(run: dict) -> set[tuple[str, str]]:
@@ -64,9 +90,12 @@ def _mapping_pairs(run: dict) -> set[tuple[str, str]]:
 
 
 def build_rerun_command(run: dict, folder: Path, python: list[str] | None = None) -> list[str]:
-    primary = _local(run["primary_path"], folder)
+    """The merge command for a rerun in ``folder`` (a project's Data\\Merge). Everything it
+    writes (this wave's data, the output and, beside it, the catalog, record and Data
+    copy; reports and archive copies) is in ``folder`` or its project's Data folder."""
+    primary = _written_here(run["primary_path"], folder)
     secondary = _local(run["secondary_path"], folder)
-    output = _local(run["output_path"], folder)
+    output = _written_here(run["output_path"], folder)
     # Packaged, sys.executable is survey_launcher.exe, so run the merge with a real Python.
     command = [
         *(python if python is not None else python_command()),
@@ -144,13 +173,31 @@ def keep_previous_columns(output: Path, previous: Path) -> list[str]:
     return notes
 
 
+def _file_problem(error: OSError) -> str:
+    """'NPA3887ts.csv is open in another program (often Excel) ...' for a locked file."""
+    name = Path(error.filename).name if getattr(error, "filename", None) else "A file"
+    if isinstance(error, PermissionError):
+        return f"{name} is open in another program (often Excel) or is read-only. Close it and try again."
+    return f"{name}: {error.strerror or error}."
+
+
 def _backup(folder: Path, files: list[Path]) -> Path:
     backup = folder / "Backups" / datetime.now().strftime("%Y%m%d_%H%M%S")
     backup.mkdir(parents=True, exist_ok=True)
     for path in files:
         if path.exists():
-            shutil.copy2(path, backup / path.name)
+            _copy(path, backup / path.name, blame=path)
     return backup
+
+
+def _copy(source: Path, target: Path, blame: Path) -> None:
+    """shutil.copy2, naming ``blame`` in the error (Windows' fast copy leaves the filename out)."""
+    try:
+        shutil.copy2(source, target)
+    except OSError as error:
+        if not error.filename:
+            error.filename = str(blame)
+        raise
 
 
 def _same_bytes(a: Path, b: Path) -> bool:
@@ -242,9 +289,14 @@ def rerun_last_merge(context: ProjectContext, new_data: Path, timeout: int = 900
         run = json.loads(run_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return AutorunResult("failed", f"Could not read the last merge run {run_path.name}: {exc}")
-    primary = _local(run["primary_path"], folder)
+    primary = _written_here(run["primary_path"], folder)
     secondary = _local(run["secondary_path"], folder)
-    output = _local(run["output_path"], folder)
+    output = _written_here(run["output_path"], folder)
+    # Every file the rerun writes: this wave's copy, the output and what the merge puts
+    # beside it (catalog, record, reports, archive copy), and the copy in Data.
+    problem = check_writes_inside(context.project_root, [primary, output, folder, output.parent.parent / output.name])
+    if problem is not None:
+        return AutorunResult("failed", problem)
     if not secondary.exists():
         return AutorunResult("failed", f"The earlier wave's file {secondary.name} is no longer in Data\\Merge.")
     if primary.suffix.casefold() != new_data.suffix.casefold():
@@ -262,8 +314,12 @@ def rerun_last_merge(context: ProjectContext, new_data: Path, timeout: int = 900
         for base in (folder / "Catalog", folder)
         for name in (f"{output.stem}.catalog.json", "timeseries_master.json")
     ]
-    backup = _backup(folder, [primary, output, *catalogs])
-    shutil.copy2(new_data, primary)
+    try:
+        backup = _backup(folder, [primary, output, *catalogs])
+        _copy(new_data, primary, blame=primary)
+    except OSError as error:
+        # Most often the merge's copy of this wave, or the trend file, is open in Excel.
+        return AutorunResult("failed", f"The merge was not rerun: {_file_problem(error)}")
 
     try:
         proc = subprocess.run(
@@ -288,13 +344,21 @@ def rerun_last_merge(context: ProjectContext, new_data: Path, timeout: int = 900
             log_lines=lines,
         )
 
-    column_notes = keep_previous_columns(output, backup / output.name)
-    if column_notes:
-        # The merge already copied its output to Data; refresh that copy with the realigned columns.
-        sys.path.insert(0, str(APP_ROOT / "pipelines" / "table_merger"))
-        from sheet_merge_core import copy_trend_file_to_data
+    try:
+        column_notes = keep_previous_columns(output, backup / output.name)
+        if column_notes:
+            # The merge already copied its output to Data; refresh that copy with the realigned columns.
+            sys.path.insert(0, str(APP_ROOT / "pipelines" / "table_merger"))
+            from sheet_merge_core import copy_trend_file_to_data
 
-        copy_trend_file_to_data(output)
+            copy_trend_file_to_data(output)
+    except OSError as error:
+        return AutorunResult(
+            "failed",
+            f"The merge ran, but its trend file could not be finished: {_file_problem(error)} "
+            f"Then rerun the merge (previous files are in {backup}).",
+            output_path=output, backup_dir=backup, log_lines=lines,
+        )
     new_run_path = latest_merge_run(context)
     new_run = json.loads(new_run_path.read_text(encoding="utf-8")) if new_run_path and new_run_path != run_path else {}
     before, after = _mapping_pairs(run), _mapping_pairs(new_run)

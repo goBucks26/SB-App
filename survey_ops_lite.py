@@ -221,6 +221,8 @@ class SurveyLauncherApp:
         self.root.geometry(safe_window_geometry(self.root, self.settings.get("window_geometry")))
         self.root.minsize(780, 760)
         brand.apply_theme(self.root)
+        # Errors in any button (Add Data, Run Table Gen ...) also go in the Activity log.
+        brand.install_error_handler(self.root, log=lambda line: self.log(line))
         brand.set_app_icon(self.root, "launcher")
         header = brand.add_header(self.root, "Survey Launcher", "Pick a survey, then run each step of the job from here")
         self.runner = brand.Runner(header)  # runs while an app opened from here is still open
@@ -873,6 +875,9 @@ class SurveyLauncherApp:
             built = build_job_text(run, app_root=self.app_root)
         except Exception as exc:
             messagebox.showerror("Build Job", f"The job was not built:\n{exc}")
+            return
+        warning = getattr(built.build, "warning", "")
+        if warning and not messagebox.askyesno("Build Job", f"{warning}\n\nWrite {run.output.name} anyway?"):
             return
         add_older: set[str] = set()
         if built.older:

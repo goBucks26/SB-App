@@ -72,6 +72,8 @@ class JobMapping:
             current = str(row.get("primary_col") or "").strip()
             if not earlier:
                 continue
+            if earlier.casefold() == "timeseries" and current.casefold() != "timeseries":
+                continue  # every wave's TIMESERIES is the merged data's TIMESERIES (an old record renamed it)
             if current:
                 renames.setdefault(earlier.casefold(), current)
             if str(row.get("method") or "") in CARRIED_METHODS:
@@ -323,9 +325,19 @@ class BuildResult:
     extended: list[str] = field(default_factory=list)  # glossary lines whose TIMESERIES list now has this wave
     not_extended: list[str] = field(default_factory=list)  # ...that would have, but read a column not asked
     weight_line: str = ""  # this wave's "if timeseries(N) assign WEIGHT = (1)", when added
+    prior_question_tables: int = 0  # the prior job's question (non-trend) tables
+
+    @property
+    def warning(self) -> str:
+        """Why the result needs a look before it is used, or ""."""
+        if self.prior_question_tables and not self.matched:
+            return ("None of the prior job's tables matched a Table Gen table: check that Job\\Table Gen "
+                    "holds this job's TABLES file and that the prior job is the right one.")
+        return ""
 
     def report(self) -> str:
         blocks = [
+            ("WARNING", [self.warning] if self.warning else []),
             ("This wave's weight placeholder", [self.weight_line] if self.weight_line else []),
             (f"Tables from the prior job, adapted ({len(self.matched)})", self.matched),
             (f"New tables from Table Gen ({len(self.new)})", self.new),
@@ -338,7 +350,7 @@ class BuildResult:
              f"({len(self.not_extended)})", self.not_extended),
         ]
         return "\n\n".join(f"{title}:\n" + "\n".join(f"  {line}" for line in lines or ["(none)"])
-                           for title, lines in blocks) + "\n"
+                           for title, lines in blocks if lines or title != "WARNING") + "\n"
 
 
 def _adapt(table: Table, renames: dict[str, str], newline: str, *, name: str | None = None,
@@ -461,6 +473,7 @@ def _build_tables(body: str, table_gen_text: str, mapping: JobMapping, defined: 
     new_tables = table_gen_tables(table_gen_text)
     if not new_tables:
         raise ValueError("Table Gen's TABLES file has no tables.")
+    result.prior_question_tables = sum(1 for table in prior if not table.trend)
 
     droppable = {
         id(table) for table in prior

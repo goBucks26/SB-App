@@ -24,6 +24,7 @@ from openpyxl import load_workbook
 from recode_script import RecodeError, apply_recode_script, evaluate_condition
 from weighting_questionnaire import (
     CONCEPT_NAMES,
+    PARTY,
     RACE,
     Question,
     axis_concept,
@@ -491,8 +492,8 @@ def map_variable(
             codes = {label: codes[label] or from_data.get(label, "") for label in labels}
         return column, codes
     # Race comes from the sample's own race column, never the Q100 series.
-    column = guess_column(name, labels, df, skip_q100=concept == RACE)
-    return column, (suggest_labels(labels, df[column]) if column else {label: "" for label in labels})
+    column = guess_column(name, labels, df, concept=concept)
+    return column, (codes_from_data(labels, df[column], concept) if column else {label: "" for label in labels})
 
 
 def extend_config(
@@ -530,7 +531,7 @@ def extend_config(
                 if df is not None and match.column and match.column in df.columns:
                     _column, codes = map_variable(match.name, missing, df, questions, concept)
                     if _column != match.column:
-                        codes = suggest_labels(missing, df[match.column], positional=False)
+                        codes = codes_from_data(missing, df[match.column], concept, positional=False)
                 else:
                     codes = {label: "" for label in missing}
                 match.labels.update(codes)
@@ -539,20 +540,27 @@ def extend_config(
                                          col_variable=renamed[axes.col_variable]))
 
 
-def guess_column(name: str, labels: list[str], df: pd.DataFrame, skip_q100: bool = False) -> str:
-    """Pick the column whose values best match the labels, preferring a name match."""
+def guess_column(name: str, labels: list[str], df: pd.DataFrame, concept: str | None = None) -> str:
+    """Pick the column whose values best match the labels, preferring a name match.
+    Race never reads a Q100-series column."""
     best, best_score = "", 0.0
     low = name.lower()
+    current = df.loc[current_wave(df)]
     for column in df.columns:
-        if skip_q100 and is_q100_column(column):
+        if concept == RACE and is_q100_column(column):
             continue
         values = df[column]
         if values.nunique() > 40:
             continue
-        matched = sum(1 for spec in suggest_labels(labels, values, positional=False).values() if spec)
+        specs = codes_from_data(labels, values, concept, positional=False)
+        matched = sum(1 for spec in specs.values() if spec)
         if matched / len(labels) <= 0.6:
             continue
-        score = matched / len(labels) + (0.5 if low and low in column.lower() else 0)
+        # A column the current wave's respondents answered beats a mostly blank one
+        # (party, not a primary's party history with D / R for a few voters; this
+        # wave's race, not a column only earlier waves filled).
+        name_bonus = (0.6 if column.lower().strip() == low else 0.5) if low and low in column.lower() else 0
+        score = matched / len(labels) + name_bonus + _coverage(current[column], specs.values())
         if score > best_score:
             best, best_score = column, score
     return best
@@ -606,13 +614,146 @@ def assign_labels(series: pd.Series, variable: Variable) -> pd.Series:
     return result
 
 
+# Target labels that mean another word in the data: GOP is Republican (R / Rep / Republican).
+LABEL_ALIASES = {"gop": "republican"}
+
+# Race: W, B, H and A are the main codes; every other code (N, O, U, blank ...) belongs
+# to the sheet's Other / Refused label, and so does any main code the sheet has no label for.
+MAIN_RACES = {
+    "W": ("white", "caucasian"),
+    "B": ("black", "african"),
+    "H": ("hispanic", "hisp", "latino", "latina", "latinx"),
+    "A": ("asian", "aapi", "api"),
+}
+_RACE_REST_WORDS = ("other", "oth", "rest", "everyone else")
+_RACE_UNKNOWN_RE = re.compile(r"refus|uncoded|unknown|\bunk\b|^u$", re.IGNORECASE)
+_RACE_UNKNOWN_CODES = ("U", "Uncoded", "Unknown")
+
+
+def _race_of(text: str) -> str:
+    """'White' / 'Caucasian' / 'W' -> 'W'; '' when the text is none of the four main races."""
+    text = str(text).strip()
+    if text.upper() in MAIN_RACES:
+        return text.upper()
+    words = re.findall(r"[a-z]+", text.casefold())
+    return next((code for code, names in MAIN_RACES.items() if any(w.startswith(names) for w in words)), "")
+
+
+def is_letter_race_column(series: pd.Series) -> bool:
+    """A race column written with letters or names (W, B, Caucasian ...), not numbers."""
+    present = {normalize_code(v) for v in pd.unique(series)}
+    return len({_race_of(code) for code in present if not re.fullmatch(r"-?\d+", code)} - {""}) >= 2
+
+
+def race_codes(labels: list[str], series: pd.Series) -> dict[str, str]:
+    """Code spec for each race label against a letter race column.
+
+    White / Black / Hispanic / Asian (AAPI) take their letter and any spelled-out value
+    in the data (W, Caucasian). The Other label takes everything else ("*"): N, O, U,
+    blanks, and any of W / B / H / A the sheet has no label for. A separate Refused /
+    Uncoded label takes U, Uncoded, Unknown and blanks; with no Other label it takes the rest.
+    A label written as codes ("A,N,O", "U", "White/U/O") keeps those codes."""
+    present = {normalize_code(v) for v in pd.unique(series)}
+    by_race: dict[str, list[str]] = {}
+    for code in sorted(present, key=_code_sort_key):
+        if code and (race := _race_of(code)):
+            by_race.setdefault(race, []).append(code)
+    result = {label: "" for label in labels}
+    rest_label = unknown_label = ""
+    for label in labels:
+        text = label.strip()
+        low = text.casefold()
+        codes: list[str] = []
+        for part in re.split(r"\s*(?:[/,&+]|\band\b)\s*", text):
+            if re.fullmatch(r"[A-Za-z]", part):  # a code written out: A, N, O, U
+                codes += by_race.get(part.upper()) or [part.upper()]
+            elif race := _race_of(part):
+                codes += by_race.get(race, [])
+        is_rest = any(re.search(rf"\b{re.escape(w)}\b", low) for w in _RACE_REST_WORDS)
+        if codes:
+            result[label] = ",".join(dict.fromkeys(codes + ([REST_TOKEN] if is_rest else [])))
+            if is_rest:
+                rest_label = rest_label or label
+        elif is_rest:
+            rest_label = rest_label or label
+        elif _RACE_UNKNOWN_RE.search(text):
+            unknown_label = unknown_label or label
+    if rest_label and not result[rest_label]:
+        result[rest_label] = REST_TOKEN
+    if unknown_label:
+        if rest_label:
+            unknown = [c for c in sorted(present, key=_code_sort_key)
+                       if c.casefold() in {u.casefold() for u in _RACE_UNKNOWN_CODES}]
+            result[unknown_label] = ",".join(unknown + ([BLANK_TOKEN] if "" in present else []))
+        else:
+            result[unknown_label] = REST_TOKEN
+    return result
+
+
+def codes_from_data(
+    labels: list[str], series: pd.Series, concept: str | None = None, positional: bool = True
+) -> dict[str, str]:
+    """Code spec for each label from a data column: the race rule for a letter race column,
+    else the best guess from the values present."""
+    if concept == RACE and is_letter_race_column(series):
+        return race_codes(labels, series)
+    if concept == PARTY:
+        return party_codes(labels, series)
+    return suggest_labels(labels, series, positional=positional)
+
+
+_PARTY_REST_RE = re.compile(r"^(?:other|oth|rest)\b", re.IGNORECASE)
+_PARTY_IND_RE = re.compile(r"^(?:ind|independents?|unaffiliated)$", re.IGNORECASE)
+
+
+def party_codes(labels: list[str], series: pd.Series) -> dict[str, str]:
+    """Code spec for each party label: Dem / GOP / Ind from the values present (GOP is
+    Republican), and everyone else goes to Other, or to Ind when the sheet has no Other
+    (Ind = "Independent,*": independents, no party, Libertarian, Green ...)."""
+    result = suggest_labels(labels, series, positional=False)
+    rest = (next((label for label in labels if _PARTY_REST_RE.match(label.strip())), None)
+            or next((label for label in labels if _PARTY_IND_RE.match(label.strip())), None))
+    if rest is not None:
+        result[rest] = ",".join(c for c in (result[rest], REST_TOKEN) if c)
+    return result
+
+
+def current_wave(df: pd.DataFrame) -> pd.Series:
+    """Rows of the newest wave (TIMESERIES at its highest, as the default sample filter
+    weights), or every row when the data has no TIMESERIES column."""
+    column = next((c for c in df.columns if str(c).strip().casefold() == "timeseries"), None)
+    if column is None:
+        return pd.Series(True, index=df.index)
+    waves = pd.to_numeric(df[column], errors="coerce")
+    return waves == waves.max() if waves.notna().any() else pd.Series(True, index=df.index)
+
+
+def _coverage(series: pd.Series, specs) -> float:
+    """Share of rows with an answer (not blank) that one of the specs takes, "*" included."""
+    named: set[str] = set()
+    rest = False
+    for spec in specs:
+        codes, is_rest = parse_code_spec(spec)
+        named |= {code.casefold() for code in codes}
+        rest = rest or is_rest
+    if not len(series):
+        return 0.0
+    hits = 0
+    for value, n in series.value_counts(dropna=False).items():
+        code = normalize_code(value).casefold()
+        if code and (rest or code in named):
+            hits += n
+    return hits / len(series)
+
+
 def suggest_labels(labels: list[str], series: pd.Series, positional: bool = True) -> dict[str, str]:
     """Best-guess code spec for each label from the values present in the column."""
-    present = sorted({normalize_code(v) for v in series}, key=_code_sort_key)
+    present = sorted({normalize_code(v) for v in pd.unique(series)}, key=_code_sort_key)
     suggestion: dict[str, str] = {}
     used: set[str] = set()
     for label in labels:
         low = label.lower()
+        low = LABEL_ALIASES.get(low.strip(), low)
         matches = [
             code
             for code in present
@@ -1122,12 +1263,28 @@ def _cell_results(dims: list[Dimension], w: np.ndarray) -> list[CellResult]:
 # --------------------------------------------------------------------------- io
 
 
+OE_CODED_SUFFIX_RE = re.compile(r"-oe-?coded$", re.IGNORECASE)
+
+
+def oe_coded_copy(data: Path) -> Path | None:
+    """The Open-End Coder's coded copy of this data (NPA3887ts.csv -> NPA3887ts-OEcoded.csv),
+    when it is newer than the data: the same respondents with the open ends coded."""
+    try:
+        coded = next((p for p in data.parent.glob(f"{data.stem}-*{data.suffix}")
+                      if p.is_file() and p.stem.casefold() in (f"{data.stem}-oecoded".casefold(),
+                                                               f"{data.stem}-oe-coded".casefold())), None)
+        return coded if coded is not None and coded.stat().st_mtime > data.stat().st_mtime else None
+    except OSError:
+        return None
+
+
 def find_weighting_inputs(data_dir: str | Path | None, survey_id: str = "") -> tuple[Path | None, Path | None]:
     """(trended data, weighting workbook) in a job's Data folder, for filling the window.
 
     Data: the job number's merged NPA####ts.csv (also for a test copy NPA3887PT), else
     the newest other NPA####ts*.csv that is not a weighted output (...SB, ..._weighted);
-    never the plain day file. Workbook: the newest .xlsx with "weight" in its name."""
+    never the plain day file. Its Open-End Coder copy (NPA####ts-OEcoded.csv) instead
+    when that is newer. Workbook: the newest .xlsx with "weight" in its name."""
     if not data_dir:
         return None, None
     folder = Path(data_dir)
@@ -1139,8 +1296,11 @@ def find_weighting_inputs(data_dir: str | Path | None, survey_id: str = "") -> t
                and p.stem.lower().startswith(f"npa{number}ts" if number else "npa")
                and "ts" in p.stem.lower()]
     exact = next((p for p in trended if p.stem.lower() == f"npa{number}ts"), None) if number else None
-    unweighted = [p for p in trended if not p.stem.lower().endswith("sb") and "weighted" not in p.stem.lower()]
+    unweighted = [p for p in trended if not p.stem.lower().endswith("sb") and "weighted" not in p.stem.lower()
+                  and not OE_CODED_SUFFIX_RE.search(p.stem)]
     data = exact or (max(unweighted, key=lambda p: p.stat().st_mtime) if unweighted else None)
+    if data is not None:
+        data = oe_coded_copy(data) or data
     workbooks = [p for p in files if p.suffix.lower() in (".xlsx", ".xlsm") and "weight" in p.stem.lower()]
     workbook = max(workbooks, key=lambda p: p.stat().st_mtime) if workbooks else None
     return data, workbook
