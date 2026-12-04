@@ -23,6 +23,7 @@ from weighting_core import (
     assign_labels,
     draft_config,
     effective_blocks,
+    extend_config,
     existing_column,
     filter_mask,
     find_weighting_inputs,
@@ -35,6 +36,7 @@ from weighting_core import (
     suggest_labels,
     write_outputs,
 )
+from weighting_questionnaire import Question, axis_concept, codes_for, find_questionnaire, load_questions
 
 
 try:
@@ -196,6 +198,7 @@ class WeightingApp:
         self.blocks: list[TargetBlock] = []
         self.blocks_stamp: float | None = None  # workbook's modified time when its blocks were read
         self.config = WeightingConfig()
+        self.questionnaire: tuple[str, float, list[Question]] | None = None  # (path, mtime, questions)
         self.result: RakeResult | None = None
         self.current_variable = ""
         self.code_vars: dict[str, tk.StringVar] = {}
@@ -460,6 +463,21 @@ class WeightingApp:
         self.max_row_var.set(str(max_row) if max_row else "")
         return self._read_blocks()
 
+    def _questions(self) -> list[Question]:
+        """The job's Table Gen questionnaire (Job\\Table Gen\\*JSON.json above the data's Data
+        folder), read once per file; none when it is missing or unreadable."""
+        path = find_questionnaire(self.data_var.get() or None)
+        if path is None:
+            self.questionnaire = None
+            return []
+        stamp = _modified_time(str(path))
+        if self.questionnaire is None or self.questionnaire[:2] != (str(path), stamp):
+            try:
+                self.questionnaire = (str(path), stamp, load_questions(path))
+            except (OSError, ValueError):
+                self.questionnaire = (str(path), stamp, [])
+        return self.questionnaire[2]
+
     def _saved_config(self) -> WeightingConfig | None:
         """The saved setup for the current data file, if there is one (see _setup_paths_to_read)."""
         if not self.data_var.get():
@@ -477,7 +495,10 @@ class WeightingApp:
         if saved is not None:
             self._apply_config(saved)
         else:
-            self._apply_config(draft_config(self.blocks, self.df), fresh=True)
+            self._apply_config(draft_config(self.blocks, self.df, self._questions()), fresh=True)
+            found = self.questionnaire
+            if found and found[2]:
+                self.summary_var.set(f"{self.summary_var.get()} Matched Q100-series columns from {Path(found[0]).name}.".strip())
 
     def _autosave(self) -> None:
         """Save the setup beside the data file so reopening the same files restores it."""
@@ -656,13 +677,8 @@ class WeightingApp:
             if config.sample_filter:
                 self._apply_filter_view()
         self.filter_var.set(config.sample_filter)
-        known = {b.block_key for b in config.blocks}
-        for block in self.blocks:
-            if block.key not in known:
-                drafted = draft_config([block], self.df)
-                config.blocks.extend(drafted.blocks)
-                for name, var in drafted.variables.items():
-                    config.variables.setdefault(name, var)
+        # Blocks the setup lacks (another sheet, a new block) reuse its variables (one Sex, one Race).
+        extend_config(config, self.blocks, self.df, self._questions())
         self.config = config
         self.floor_var.set(f"{config.floor:g}")
         if self.raw_df is not None:
@@ -879,7 +895,13 @@ class WeightingApp:
         var = self.config.variables.get(self.current_variable)
         if var is None or self.df is None or var.column not in self.df.columns:
             return
-        suggested = suggest_labels(list(var.labels), self.df[var.column])
+        labels = list(var.labels)
+        suggested = suggest_labels(labels, self.df[var.column])
+        # A questionnaire question's column (q101): codes from its answer options first.
+        question = next((q for q in self._questions() if f"q{q.number}" == var.column.casefold()), None)
+        if question is not None:
+            from_options = codes_for(labels, question, axis_concept(var.name, labels))
+            suggested = {label: from_options.get(label) or suggested.get(label, "") for label in labels}
         var.labels = {label: suggested.get(label) or var.labels.get(label, "") for label in var.labels}
         self._render_codes()
 

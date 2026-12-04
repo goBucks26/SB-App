@@ -15,12 +15,23 @@ import json
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 import pandas as pd
 from openpyxl import load_workbook
 
 from recode_script import RecodeError, apply_recode_script, evaluate_condition
+from weighting_questionnaire import (
+    CONCEPT_NAMES,
+    RACE,
+    Question,
+    axis_concept,
+    codes_for,
+    column_for,
+    is_q100_column,
+    question_for,
+)
 
 YELLOW_FILLS = {"FFFFFF00", "00FFFF00"}
 DEFAULT_CAP = 4.0
@@ -380,11 +391,20 @@ def save_config(config: WeightingConfig, path: str | Path) -> None:
     Path(path).write_text(json.dumps(config_to_dict(config), indent=2), encoding="utf-8")
 
 
-def draft_config(blocks: list[TargetBlock], df: pd.DataFrame | None = None) -> WeightingConfig:
-    """Group block axes that share labels into variables and name them from block titles.
+def _label_overlap(a: set[str], b: set[str]) -> float:
+    return len(a & b) / max(1, min(len(a), len(b)))
 
-    "Sex within Region" and "Sex within Age" share Men/Women, so that axis
-    becomes "Sex"; the other axis of each block takes the remaining title word.
+
+def draft_config(
+    blocks: list[TargetBlock], df: pd.DataFrame | None = None, questions: Sequence[Question] = ()
+) -> WeightingConfig:
+    """Group block axes into variables and name them from block titles.
+
+    Axes that share labels are one variable: "Sex within Region" and "Sex within Age"
+    share Men/Women, so that axis becomes "Sex"; the other axis of each block takes
+    the remaining title word, else the concept's name (Sex, Race, 2024 Pres ...).
+    With the job's questionnaire, Sex, Age, the 2024 vote, importance and education
+    take their Q100-series column and codes from it.
     """
     axes: list[tuple[int, str, list[str]]] = []
     for i, block in enumerate(blocks):
@@ -394,15 +414,19 @@ def draft_config(blocks: list[TargetBlock], df: pd.DataFrame | None = None) -> W
     groups: list[dict] = []
     for i, side, labels in axes:
         label_set = set(labels)
+        concept = axis_concept("", labels)
         for group in groups:
-            overlap = len(label_set & group["labels"]) / max(1, min(len(label_set), len(group["labels"])))
-            if overlap >= 0.5:
+            # Shared labels, not just a shared concept: a respondent has one label per variable,
+            # so Sex as Men/Women and as Male/Female (or two age bandings) must stay apart.
+            if _label_overlap(label_set, group["labels"]) >= 0.5:
                 group["labels"] |= label_set
                 group["order"] += [l for l in labels if l not in group["order"]]
                 group["members"].append((i, side))
+                group["concept"] = group["concept"] or concept
                 break
         else:
-            groups.append({"labels": set(label_set), "order": list(labels), "members": [(i, side)]})
+            groups.append({"labels": set(label_set), "order": list(labels), "members": [(i, side)],
+                           "concept": concept})
 
     def title_parts(block: TargetBlock) -> list[str]:
         parts = re.split(r"\s+within\s+", block.title, flags=re.IGNORECASE)
@@ -423,7 +447,8 @@ def draft_config(blocks: list[TargetBlock], df: pd.DataFrame | None = None) -> W
             if len(leftover) == 1:
                 names[g] = leftover[0]
                 break
-        names.setdefault(g, " / ".join(group["order"][:2]))
+        concept_name = CONCEPT_NAMES.get(group["concept"] or "")
+        names.setdefault(g, concept_name or " / ".join(group["order"][:2]))
 
     used: set[str] = set()
     variables: dict[str, Variable] = {}
@@ -433,8 +458,7 @@ def draft_config(blocks: list[TargetBlock], df: pd.DataFrame | None = None) -> W
         while name in used:
             name, k = f"{names[g]} {k}", k + 1
         used.add(name)
-        column = guess_column(name, group["order"], df) if df is not None else ""
-        labels = suggest_labels(group["order"], df[column]) if column else {l: "" for l in group["order"]}
+        column, labels = map_variable(name, group["order"], df, questions, group["concept"])
         variables[name] = Variable(name=name, column=column, labels=labels)
         for member in group["members"]:
             member_name[member] = name
@@ -446,11 +470,82 @@ def draft_config(blocks: list[TargetBlock], df: pd.DataFrame | None = None) -> W
     return WeightingConfig(variables=variables, blocks=block_axes)
 
 
-def guess_column(name: str, labels: list[str], df: pd.DataFrame) -> str:
+def map_variable(
+    name: str, labels: list[str], df: pd.DataFrame | None, questions: Sequence[Question] = (),
+    concept: str | None = None,
+) -> tuple[str, dict[str, str]]:
+    """(data column, label -> codes) for a drafted variable.
+
+    Sex, Age, the 2024 vote, importance and education read their Q100-series question
+    when the questionnaire has it (codes from its answer options, any label it cannot
+    place from the data's values); everything else is guessed from the data."""
+    if df is None:
+        return "", {label: "" for label in labels}
+    concept = concept or axis_concept(name, labels)
+    question = question_for(concept, questions, df.columns)
+    if question is not None:
+        column = column_for(question, df.columns)
+        codes = codes_for(labels, question, concept)
+        if not all(codes.values()):
+            from_data = suggest_labels(labels, df[column], positional=False)
+            codes = {label: codes[label] or from_data.get(label, "") for label in labels}
+        return column, codes
+    # Race comes from the sample's own race column, never the Q100 series.
+    column = guess_column(name, labels, df, skip_q100=concept == RACE)
+    return column, (suggest_labels(labels, df[column]) if column else {label: "" for label in labels})
+
+
+def extend_config(
+    config: WeightingConfig, blocks: list[TargetBlock], df: pd.DataFrame | None = None,
+    questions: Sequence[Question] = (),
+) -> None:
+    """Add workbook blocks the setup does not have yet (another sheet, a new block).
+
+    Each new axis reuses the setup's variable with the same labels (as draft_config
+    groups them), so a Sex block from another sheet uses the one Sex variable; any
+    label it lacks is added to it."""
+    known = {b.block_key for b in config.blocks}
+    for block in blocks:
+        if block.key in known:
+            continue
+        drafted = draft_config([block], df, questions)
+        renamed: dict[str, str] = {}
+        for name, var in drafted.variables.items():
+            labels = set(var.labels)
+            concept = axis_concept(name, list(var.labels))
+            match = next((existing for existing in config.variables.values()
+                          if existing.name != TOTAL_VARIABLE and _label_overlap(labels, set(existing.labels)) >= 0.5),
+                         None)
+            if match is None:
+                new_name, k = name, 2
+                while new_name in config.variables:
+                    new_name, k = f"{name} {k}", k + 1
+                config.variables[new_name] = replace(var, name=new_name)
+                renamed[name] = new_name
+                continue
+            renamed[name] = match.name
+            missing = [label for label in var.labels if label not in match.labels]
+            if missing:
+                # Codes for the new labels: from the match's own column (the setup's choice wins).
+                if df is not None and match.column and match.column in df.columns:
+                    _column, codes = map_variable(match.name, missing, df, questions, concept)
+                    if _column != match.column:
+                        codes = suggest_labels(missing, df[match.column], positional=False)
+                else:
+                    codes = {label: "" for label in missing}
+                match.labels.update(codes)
+        for axes in drafted.blocks:
+            config.blocks.append(replace(axes, row_variable=renamed[axes.row_variable],
+                                         col_variable=renamed[axes.col_variable]))
+
+
+def guess_column(name: str, labels: list[str], df: pd.DataFrame, skip_q100: bool = False) -> str:
     """Pick the column whose values best match the labels, preferring a name match."""
     best, best_score = "", 0.0
     low = name.lower()
     for column in df.columns:
+        if skip_q100 and is_q100_column(column):
+            continue
         values = df[column]
         if values.nunique() > 40:
             continue
